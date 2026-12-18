@@ -351,7 +351,7 @@ impl NewsApp {
 
                     let sources = self.sources.lock().unwrap().clone();
                     for src in &sources {
-                        let count = self.counts.get(&src.id).copied().unwrap_or(0);
+                        let count = self.counts.get(&src.name).copied().unwrap_or(0);
                         let is_sel = self.selected.as_deref() == Some(src.id.as_str());
 
                         ui.horizontal(|ui| {
@@ -446,6 +446,12 @@ impl NewsApp {
                             None => "Niciun update încă".to_string(),
                         };
                         ui.label(RichText::new(updated).size(11.0).color(self.theme.muted));
+                        ui.horizontal(|ui| {
+                            let dot = if self.status_ok { self.theme.ok } else { self.theme.warn };
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4.0, dot);
+                            ui.label(RichText::new(&self.status).size(11.0).color(self.theme.muted));
+                        });
                         ui.label(
                             RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                                 .size(10.0)
@@ -471,18 +477,14 @@ impl NewsApp {
     fn render_list(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
         ui.horizontal(|ui| {
-            let search_width = (ui.available_width() - 250.0).max(220.0);
+            let controls_width = 190.0;
+            let search_width = (ui.available_width() - controls_width).max(200.0);
             ui.add_sized(
                 [search_width, 30.0],
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text("🔍  Caută în titluri și descrieri…"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (_rect, _resp) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                let dot = if self.status_ok { theme.ok } else { theme.warn };
-                ui.painter().circle_filled(_rect.center(), 4.0, dot);
-                ui.label(RichText::new(&self.status).size(12.0).color(theme.muted));
-                ui.add_space(8.0);
                 if ui
                     .button(RichText::new("A−").size(13.0))
                     .on_hover_text("Micșorează fontul")
@@ -709,9 +711,11 @@ fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool)
         })
         .response;
 
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
+    let id = egui::Id::new(("card", &article.source, &article.title));
+    let response = ui
+        .interact(response.rect, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
     response.clicked()
 }
 
