@@ -446,6 +446,11 @@ impl NewsApp {
                             None => "Niciun update încă".to_string(),
                         };
                         ui.label(RichText::new(updated).size(11.0).color(self.theme.muted));
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .size(10.0)
+                                .color(self.theme.muted),
+                        );
                     });
                 });
             });
@@ -691,9 +696,13 @@ fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool)
                 });
                 if !article.summary.is_empty() {
                     ui.add_space(2.0);
+                    let mut preview = article.summary.to_string();
+                    if preview.chars().count() > 320 {
+                        let cut: String = preview.chars().take(320).collect();
+                        preview = format!("{cut}…");
+                    }
                     ui.add(
-                        egui::Label::new(RichText::new(&article.summary).size(13.5).color(theme.muted))
-                            .truncate(),
+                        egui::Label::new(RichText::new(preview).size(13.5).color(theme.muted)),
                     );
                 }
             });
