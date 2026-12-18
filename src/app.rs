@@ -61,17 +61,22 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
 
     match cat {
         "all" => true,
-        "national" => matches!(id, "mediafax" | "digi24" | "g4media" | "hotnews"),
+        "national" => {
+            matches!(id, "mediafax" | "digi24" | "g4media" | "hotnews" | "protv" | "adevarul")
+        }
         "international" => matches!(id, "dw" | "bbc" | "guardian" | "npr"),
         "local" => {
-            id == "tion"
+            matches!(id, "tion" | "timponline" | "opiniatimisoarei" | "ziuadevest")
                 || has(&[
                     "timisoara", "timis", "banat", "lugoj", "resita", "caransebes",
                     "banatul", "recas", "gatoya", "mehala", "fabric timisoara",
                 ])
         }
         "it" => {
-            matches!(id, "hn" | "arstechnica" | "theverge" | "omgubuntu" | "9to5linux" | "itsfoss")
+            matches!(
+                id,
+                "hn" | "arstechnica" | "theverge" | "wired" | "engadget" | "mashable"
+            )
                 || has(&[
                     "tehnologie", "software", "cyber", "cibersecuritate", "internet",
                     "smartphone", "telefon mobil", "gadget", "laptop", "semiconductor",
@@ -82,7 +87,8 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
                 ])
         }
         "ai" => {
-            has_ai_upper
+            matches!(id, "thedecoder" | "marktechpost")
+                || has_ai_upper
                 || has(&[
                     "inteligenta artificiala", "a.i.", "chatgpt", "openai", "gemini",
                     "llm", "artificial intelligence", "machine learning", "deep learning",
@@ -92,7 +98,7 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
                 || (matches!(id, "hn" | "arstechnica" | "theverge") && has(&["ai"]))
         }
         "linux" => {
-            matches!(id, "omgubuntu" | "9to5linux" | "itsfoss")
+            matches!(id, "omgubuntu" | "9to5linux" | "itsfoss" | "distrowatch")
                 || has(&[
                     "linux", "meshcore", "meshtastic", "lorawan", "kernel", "ubuntu",
                     "fedora", "debian", "arch linux", "gnome", "kde", "open source",
@@ -102,24 +108,30 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
                 ])
         }
         "foto" => {
-            id == "petapixel"
+            matches!(id, "petapixel" | "fstoppers" | "diyphoto")
                 || has(&[
                     "foto", "fotografie", "fotograf", "photography", "photo",
                     "dslr", "mirrorless", "lens", "canon", "nikon", "sony a7", "dji",
                 ])
         }
-        "sport" => has(&[
+        "sport" => {
+            matches!(id, "digisport" | "prosport" | "bbcsport" | "skysports")
+                || has(&[
             "sport", "meci", "championship", "fotbal", "tenis", "handbal", "rugby",
             "olimpic", "liga", "gol", "golul", "derby", "antrenor", "stadion",
             "superliga", "turneu", "campionat", "formula 1", "f1", "steaua",
             "dinamo", "premier league",
-        ]),
-        "fun" => has(&[
+            ])
+        }
+        "fun" => {
+            matches!(id, "variety" | "rollingstone" | "kotaku" | "pitchfork" | "pcgamer")
+                || has(&[
             "film", "serial", "muzica", "album", "concert", "festival", "spectacol",
             "teatru", "vedeta", "showbiz", "cinema", "netflix", "disney", "grammy",
             "eurovision", "box office", "streaming", "jocuri", "gaming",
             "playstation", "xbox", "nintendo", "umor",
-        ]),
+            ])
+        }
         _ => true,
     }
 }
@@ -188,6 +200,12 @@ struct Config {
     read_links: Vec<String>,
     #[serde(default)]
     auto_translate: bool,
+    #[serde(default = "default_true")]
+    sidebar_open: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,6 +258,7 @@ pub struct NewsApp {
     show_original: bool,
     category: &'static str,
     cat_counts: HashMap<String, usize>,
+    sidebar_open: bool,
 }
 
 fn config_dir() -> Option<std::path::PathBuf> {
@@ -279,6 +298,7 @@ impl NewsApp {
             .map(|c| c.font_scale)
             .filter(|s| *s >= 0.7 && *s <= 1.8)
             .unwrap_or(1.0);
+        let sidebar_open = saved_cfg.as_ref().map(|c| c.sidebar_open).unwrap_or(true);
         let read: HashSet<String> = saved_cfg
             .as_ref()
             .map(|c| c.read_links.iter().cloned().collect())
@@ -365,6 +385,7 @@ impl NewsApp {
             show_original: false,
             category: "all",
             cat_counts,
+            sidebar_open,
         }
     }
 
@@ -380,6 +401,7 @@ impl NewsApp {
             font_scale: self.font_scale,
             read_links: self.read.iter().cloned().collect(),
             auto_translate: self.auto_translate,
+            sidebar_open: self.sidebar_open,
         }
     }
 
@@ -602,6 +624,8 @@ impl eframe::App for NewsApp {
                         matches!(
                             s.id.as_str(),
                             "mediafax" | "digi24" | "g4media" | "hotnews" | "tion"
+                                | "protv" | "adevarul" | "digisport" | "prosport"
+                                | "timponline" | "opiniatimisoarei" | "ziuadevest"
                         )
                     })
                     .map(|s| s.name.clone())
@@ -709,7 +733,9 @@ impl eframe::App for NewsApp {
             self.request_refresh();
         }
 
-        self.render_sidebar(ctx);
+        if self.sidebar_open {
+            self.render_sidebar(ctx);
+        }
         self.render_main(ctx);
     }
 
@@ -738,7 +764,17 @@ impl NewsApp {
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Știri").size(22.0).strong().color(self.theme.accent));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Știri").size(22.0).strong().color(self.theme.accent));
+                        if ui
+                            .small_button("«")
+                            .on_hover_text("Ascunde lista de surse")
+                            .clicked()
+                        {
+                            self.sidebar_open = false;
+                            self.persist_config();
+                        }
+                    });
                     ui.label(RichText::new("surse verificate, fără paywall").size(11.0).color(self.theme.muted));
                     ui.add_space(10.0);
                     ui.separator();
@@ -902,7 +938,18 @@ impl NewsApp {
     fn render_list(&mut self, ui: &mut egui::Ui) -> Option<Article> {
         let theme = self.theme;
         ui.horizontal(|ui| {
-            let controls_width = 190.0;
+            let mut controls_width = 190.0;
+            if !self.sidebar_open {
+                if ui
+                    .button("☰")
+                    .on_hover_text("Arată lista de surse")
+                    .clicked()
+                {
+                    self.sidebar_open = true;
+                    self.persist_config();
+                }
+                controls_width += 30.0;
+            }
             let search_width = (ui.available_width() - controls_width).max(200.0);
             ui.add_sized(
                 [search_width, 30.0],
