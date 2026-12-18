@@ -123,6 +123,7 @@ pub struct NewsApp {
     trans_busy: bool,
     text_trans_busy: bool,
     trans_started: Option<std::time::Instant>,
+    last_trans_error: Option<String>,
     text_trans_started: Option<std::time::Instant>,
     auto_translate: bool,
     show_original: bool,
@@ -236,6 +237,7 @@ impl NewsApp {
             text_trans_busy: false,
             trans_started: None,
             text_trans_started: None,
+            last_trans_error: None,
             auto_translate,
             show_original: false,
         }
@@ -394,9 +396,15 @@ impl eframe::App for NewsApp {
         while let Ok((link, detected, title_t, summary_t)) = self.trans_rx.try_recv() {
             self.trans_busy = false;
             self.trans_started = None;
+            if let Some(msg) = detected.strip_prefix("err:") {
+                self.langs.insert(link, "err".to_string());
+                self.last_trans_error = Some(msg.to_string());
+                continue;
+            }
             if detected.is_empty() {
                 continue;
             }
+            self.last_trans_error = None;
             self.langs.insert(link.clone(), detected);
             if let (Some(t), Some(s)) = (title_t, summary_t) {
                 self.translations.insert(link, (t, s));
@@ -424,7 +432,8 @@ impl eframe::App for NewsApp {
                         }
                     }
                 }
-                Err(_) => {
+                Err(e) => {
+                    self.last_trans_error = Some(e.clone());
                     self.text_trans_failed.insert(link);
                 }
             }
@@ -486,7 +495,7 @@ impl eframe::App for NewsApp {
                             if std::env::var("NEWSREADER_DEBUG").as_deref() == Ok("1") {
                                 eprintln!("[trans] title FAILED: {e}");
                             }
-                            "err".to_string()
+                            format!("err:{e}")
                         }
                     };
                     if title_t.is_some() && !summary.is_empty() {
@@ -695,6 +704,13 @@ impl NewsApp {
                             ui.painter().circle_filled(r.center(), 4.0, dot);
                             ui.label(RichText::new(&self.status).size(11.0).color(self.theme.muted));
                         });
+                        if let Some(err) = &self.last_trans_error {
+                            ui.label(
+                                RichText::new(format!("Traducere: {err}"))
+                                    .size(11.0)
+                                    .color(self.theme.warn),
+                            );
+                        }
                         ui.label(
                             RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                                 .size(10.0)

@@ -540,26 +540,7 @@ mod extract_tests {
     }
 }
 
-pub fn translate_text(text: &str, target: &str) -> Result<(String, String), String> {
-    if text.trim().is_empty() {
-        return Err("text gol".to_string());
-    }
-    let client = http_client();
-    let resp = client
-        .get("https://translate.googleapis.com/translate_a/single")
-        .query(&[
-            ("client", "gtx"),
-            ("sl", "auto"),
-            ("tl", target),
-            ("dt", "t"),
-        ])
-        .query(&[("q", text)])
-        .send()
-        .map_err(|e| format!("cerere esuata: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    let v: serde_json::Value = resp.json().map_err(|e| format!("raspunda invalida: {e}"))?;
+fn parse_gtx(v: &serde_json::Value) -> Option<(String, String)> {
     let mut out = String::new();
     if let Some(arr) = v.get(0).and_then(|x| x.as_array()) {
         for seg in arr {
@@ -568,15 +549,72 @@ pub fn translate_text(text: &str, target: &str) -> Result<(String, String), Stri
             }
         }
     }
-    let detected = v
-        .get(2)
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
+    let detected = v.get(2).and_then(|x| x.as_str()).unwrap_or("").to_string();
     if out.trim().is_empty() {
-        return Err("traducere goala".to_string());
+        None
+    } else {
+        Some((out, detected))
     }
-    Ok((out, detected))
+}
+
+fn parse_chrome_ex(v: &serde_json::Value) -> Option<(String, String)> {
+    let first = v.get(0)?;
+    if let Some(arr) = first.as_array() {
+        let text = arr.first().and_then(|x| x.as_str())?;
+        let lang = arr.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        Some((text.to_string(), lang))
+    } else {
+        let text = first.as_str()?;
+        Some((text.to_string(), String::new()))
+    }
+}
+
+fn translate_via(
+    url: &str,
+    text: &str,
+    target: &str,
+    extra: &[(&str, &str)],
+    parser: fn(&serde_json::Value) -> Option<(String, String)>,
+) -> Result<(String, String), String> {
+    let client = http_client();
+    let mut req = client.get(url).query(&[("sl", "auto"), ("tl", target)]);
+    for (k, v) in extra {
+        req = req.query(&[(*k, *v)]);
+    }
+    let resp = req
+        .query(&[("q", text)])
+        .send()
+        .map_err(|e| format!("cerere esuata: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| format!("raspuns invalid: {e}"))?;
+    parser(&v).ok_or_else(|| "traducere goala".to_string())
+}
+
+pub fn translate_text(text: &str, target: &str) -> Result<(String, String), String> {
+    if text.trim().is_empty() {
+        return Err("text gol".to_string());
+    }
+
+    let first = translate_via(
+        "https://translate.googleapis.com/translate_a/single",
+        text,
+        target,
+        &[("client", "gtx"), ("dt", "t")],
+        parse_gtx,
+    );
+    if let Ok(r) = first {
+        return Ok(r);
+    }
+
+    translate_via(
+        "https://clients5.google.com/translate_a/t",
+        text,
+        target,
+        &[("client", "dict-chrome-ex")],
+        parse_chrome_ex,
+    )
 }
 
 pub fn translate_long(text: &str, target: &str) -> Result<(String, String), String> {
