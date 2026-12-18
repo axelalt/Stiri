@@ -1,30 +1,76 @@
 use crate::feed::{time_ago, Article, FetchResult, FeedSource};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Datelike, Local, Utc};
 use eframe::egui;
 use egui::{Color32, RichText};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
-const BG: Color32 = Color32::from_rgb(0xF6, 0xF8, 0xFA);
-const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-const CARD_HOVER: Color32 = Color32::from_rgb(0xF4, 0xF7, 0xFC);
-const TEXT: Color32 = Color32::from_rgb(0x1A, 0x20, 0x2C);
-const MUTED: Color32 = Color32::from_rgb(0x64, 0x70, 0x83);
-const OK_GREEN: Color32 = Color32::from_rgb(0x16, 0xA3, 0x4A);
-const WARN_ORANGE: Color32 = Color32::from_rgb(0xD9, 0x77, 0x06);
-
 enum WorkerMsg {
     FetchDone(FetchResult),
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Copy)]
+struct Theme {
+    dark: bool,
+    bg: Color32,
+    card: Color32,
+    card_hover: Color32,
+    faint: Color32,
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+    border: Color32,
+    ok: Color32,
+    warn: Color32,
+}
+
+impl Theme {
+    fn light() -> Self {
+        Self {
+            dark: false,
+            bg: Color32::from_rgb(0xF6, 0xF8, 0xFA),
+            card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            card_hover: Color32::from_rgb(0xF4, 0xF7, 0xFC),
+            faint: Color32::from_rgb(0xF1, 0xF4, 0xF8),
+            text: Color32::from_rgb(0x1A, 0x20, 0x2C),
+            muted: Color32::from_rgb(0x64, 0x70, 0x83),
+            accent: Color32::from_rgb(0x25, 0x63, 0xEB),
+            border: Color32::from_rgb(0xE8, 0xEC, 0xF1),
+            ok: Color32::from_rgb(0x16, 0xA3, 0x4A),
+            warn: Color32::from_rgb(0xD9, 0x77, 0x06),
+        }
+    }
+
+    fn dark() -> Self {
+        Self {
+            dark: true,
+            bg: Color32::from_rgb(0x0F, 0x14, 0x1B),
+            card: Color32::from_rgb(0x17, 0x1E, 0x28),
+            card_hover: Color32::from_rgb(0x1E, 0x28, 0x36),
+            faint: Color32::from_rgb(0x1B, 0x23, 0x30),
+            text: Color32::from_rgb(0xE6, 0xEA, 0xF2),
+            muted: Color32::from_rgb(0x8A, 0x97, 0xA8),
+            accent: Color32::from_rgb(0x60, 0xA5, 0xFA),
+            border: Color32::from_rgb(0x24, 0x2F, 0x3E),
+            ok: Color32::from_rgb(0x34, 0xD3, 0x99),
+            warn: Color32::from_rgb(0xFB, 0xBF, 0x24),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct Config {
     sources: Vec<FeedSource>,
+    #[serde(default)]
+    dark_mode: bool,
+    #[serde(default)]
+    font_scale: f32,
+    #[serde(default)]
+    read_links: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +97,10 @@ pub struct NewsApp {
     closing: Arc<AtomicBool>,
     config_path: Option<std::path::PathBuf>,
     cache_path: Option<std::path::PathBuf>,
+    theme: Theme,
+    font_scale: f32,
+    detail: Option<Article>,
+    read: HashSet<String>,
 }
 
 fn config_dir() -> Option<std::path::PathBuf> {
@@ -61,14 +111,17 @@ fn config_dir() -> Option<std::path::PathBuf> {
 
 impl NewsApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_style(&cc.egui_ctx);
-
         let (config_path, cache_path) = match config_dir() {
             Some(dir) => (Some(dir.join("config.json")), Some(dir.join("cache.json"))),
             None => (None, None),
         };
 
-        let sources = builtin_merge(&config_path);
+        let saved_cfg: Option<Config> = config_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|d| serde_json::from_str(&d).ok());
+
+        let sources = builtin_merge(saved_cfg.as_ref().map(|c| &c.sources));
         let cached = load_cache(&cache_path);
         let (articles, last_update) = match &cached {
             Some(c) if Utc::now() - c.saved_at < chrono::Duration::hours(12) => {
@@ -76,7 +129,25 @@ impl NewsApp {
             }
             _ => (Vec::new(), None),
         };
-        save_config(&config_path, &sources);
+        save_config(&config_path, &sources, saved_cfg.as_ref());
+
+        let theme = match saved_cfg.as_ref().map(|c| c.dark_mode) {
+            Some(true) => Theme::dark(),
+            _ => Theme::light(),
+        };
+        let font_scale = saved_cfg
+            .as_ref()
+            .map(|c| c.font_scale)
+            .filter(|s| *s >= 0.7 && *s <= 1.8)
+            .unwrap_or(1.0);
+        let read: HashSet<String> = saved_cfg
+            .as_ref()
+            .map(|c| c.read_links.iter().cloned().collect())
+            .unwrap_or_default();
+
+        let theme_ok = theme;
+        configure_style(&cc.egui_ctx, &theme_ok);
+        cc.egui_ctx.set_pixels_per_point(font_scale);
 
         let sources = Arc::new(Mutex::new(sources));
         let refresh = Arc::new((Mutex::new(false), Condvar::new()));
@@ -97,9 +168,9 @@ impl NewsApp {
             articles,
             counts,
             status: if cached.is_some() {
-                "Stiri incarcate din cache; actualizez...".to_string()
+                "Știri încărcate din cache; actualizez…".to_string()
             } else {
-                "Se incarca stirile...".to_string()
+                "Se încarcă știrile…".to_string()
             },
             status_ok: true,
             last_update,
@@ -109,21 +180,59 @@ impl NewsApp {
             new_name: String::new(),
             new_url: String::new(),
             add_open: false,
-
             rx,
             refresh,
             closing,
             config_path,
             cache_path,
+            theme: theme_ok,
+            font_scale,
+            detail: None,
+            read,
         }
     }
 
-    fn request_refresh(&mut self) {
-        self.loading = true;
-        let (lock, cvar) = &*self.refresh;
-        let mut flag = lock.lock().unwrap();
-        *flag = true;
-        cvar.notify_one();
+    fn persist_config(&self) {
+        let guard = self.sources.lock().unwrap();
+        save_config(&self.config_path, &guard, Some(&self.cfg_extra()));
+    }
+
+    fn cfg_extra(&self) -> Config {
+        Config {
+            sources: Vec::new(),
+            dark_mode: self.theme.dark,
+            font_scale: self.font_scale,
+            read_links: self.read.iter().cloned().collect(),
+        }
+    }
+
+    fn set_theme(&mut self, ctx: &egui::Context, dark: bool) {
+        self.theme = if dark { Theme::dark() } else { Theme::light() };
+        configure_style(ctx, &self.theme);
+        self.persist_config();
+    }
+
+    fn set_font_scale(&mut self, ctx: &egui::Context, scale: f32) {
+        self.font_scale = scale.clamp(0.8, 1.6);
+        ctx.set_pixels_per_point(self.font_scale);
+        self.persist_config();
+    }
+
+    fn open_detail(&mut self, article: Article) {
+        if !article.link.is_empty() {
+            self.read.insert(article.link.clone());
+            self.persist_config();
+        }
+        self.detail = Some(article);
+    }
+
+    fn mark_all_read(&mut self) {
+        for a in &self.articles {
+            if !a.link.is_empty() {
+                self.read.insert(a.link.clone());
+            }
+        }
+        self.persist_config();
     }
 
     fn save_cache(&self) {
@@ -172,7 +281,7 @@ impl eframe::App for NewsApp {
                             self.save_cache();
                         }
                         self.status = if result.failed_sources == 0 {
-                            format!("Toate cele {} surse au raspuns", result.ok_sources)
+                            format!("Toate cele {} surse au răspuns", result.ok_sources)
                         } else {
                             format!(
                                 "{} surse OK, {} cu probleme{}",
@@ -192,30 +301,50 @@ impl eframe::App for NewsApp {
             }
         }
 
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.detail.is_some() {
+            self.detail = None;
+        }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R)) {
             self.request_refresh();
         }
 
+        self.render_sidebar(ctx);
+        self.render_main(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.closing.store(true, Ordering::SeqCst);
+        let (lock, cvar) = &*self.refresh;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+}
+
+impl NewsApp {
+    fn request_refresh(&mut self) {
+        self.loading = true;
+        let (lock, cvar) = &*self.refresh;
+        let mut flag = lock.lock().unwrap();
+        *flag = true;
+        cvar.notify_one();
+    }
+
+    fn render_sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("nav")
             .exact_width(236.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(CARD).inner_margin(egui::Margin::symmetric(12, 14)))
+            .frame(egui::Frame::NONE.fill(self.theme.card).inner_margin(egui::Margin::symmetric(12, 14)))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Știri")
-                            .size(22.0)
-                            .strong()
-                            .color(ACCENT),
-                    );
-                    ui.label(RichText::new("surse verificate, fără paywall").size(11.0).color(MUTED));
+                    ui.label(RichText::new("Știri").size(22.0).strong().color(self.theme.accent));
+                    ui.label(RichText::new("surse verificate, fără paywall").size(11.0).color(self.theme.muted));
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(6.0);
 
                     let all_selected = self.selected.is_none();
-                    if source_row(ui, "Toate sursele", all_selected, self.articles.len(), None) {
+                    if self.source_row(ui, "Toate sursele", all_selected, self.articles.len(), None) {
                         self.selected = None;
                     }
                     ui.add_space(4.0);
@@ -227,68 +356,71 @@ impl eframe::App for NewsApp {
 
                         ui.horizontal(|ui| {
                             let mut checked = src.enabled;
-                            if ui
-                                .add(egui::Checkbox::without_text(&mut checked))
-                                .changed()
+                            if ui.add(egui::Checkbox::without_text(&mut checked)).changed()
                                 && checked != src.enabled
                             {
                                 let mut guard = self.sources.lock().unwrap();
                                 if let Some(s) = guard.iter_mut().find(|s| s.id == src.id) {
                                     s.enabled = checked;
                                 }
-                                save_config(&self.config_path, &guard);
+                                self.persist_config();
                             }
-                            if source_row(ui, &src.name, is_sel, count, None) {
+                            if self.source_row(ui, &src.name, is_sel, count, None) {
                                 self.selected = Some(src.id.clone());
                             }
                             if !src.builtin() && ui.small_button("×").clicked() {
                                 let mut guard = self.sources.lock().unwrap();
                                 guard.retain(|s| s.id != src.id);
-                                save_config(&self.config_path, &guard);
+                                self.persist_config();
                             }
                         });
                     }
 
                     ui.add_space(6.0);
-                    egui::CollapsingHeader::new(RichText::new("＋ Adaugă sursă RSS").size(13.0).color(ACCENT))
-                        .default_open(self.add_open)
-                        .show(ui, |ui| {
-                            ui.add_space(2.0);
-                            ui.add_sized(
-                                [ui.available_width(), 24.0],
-                                egui::TextEdit::singleline(&mut self.new_name).hint_text("Nume"),
-                            );
-                            ui.add_space(4.0);
-                            ui.add_sized(
-                                [ui.available_width(), 24.0],
-                                egui::TextEdit::singleline(&mut self.new_url).hint_text("https://.../feed"),
-                            );
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add(egui::Button::new(RichText::new("Adaugă").color(Color32::WHITE)).fill(ACCENT))
-                                    .clicked()
-                                {
-                                    let name = self.new_name.trim().to_string();
-                                    let url = self.new_url.trim().to_string();
-                                    if !name.is_empty() && url.starts_with("http") {
-                                        let id = format!("custom-{}", chrono::Utc::now().timestamp_millis());
-                                        let mut guard = self.sources.lock().unwrap();
-                                        guard.push(FeedSource {
-                                            id,
-                                            name,
-                                            url,
-                                            enabled: true,
-                                        });
-                                        save_config(&self.config_path, &guard);
-                                        self.new_name.clear();
-                                        self.new_url.clear();
-                                        drop(guard);
-                                        self.request_refresh();
-                                    }
-                                }
-                            });
-                        });
+                    egui::CollapsingHeader::new(
+                        RichText::new("＋ Adaugă sursă RSS").size(13.0).color(self.theme.accent),
+                    )
+                    .default_open(self.add_open)
+                    .show(ui, |ui| {
+                        ui.add_space(2.0);
+                        ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::TextEdit::singleline(&mut self.new_name).hint_text("Nume"),
+                        );
+                        ui.add_space(4.0);
+                        ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::TextEdit::singleline(&mut self.new_url).hint_text("https://…/feed"),
+                        );
+                        ui.add_space(4.0);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Adaugă").color(Color32::WHITE))
+                                    .fill(self.theme.accent),
+                            )
+                            .clicked()
+                        {
+                            let name = self.new_name.trim().to_string();
+                            let url = self.new_url.trim().to_string();
+                            if !name.is_empty() && url.starts_with("http") {
+                                let id = format!("custom-{}", chrono::Utc::now().timestamp_millis());
+                                let mut guard = self.sources.lock().unwrap();
+                                guard.push(FeedSource { id, name, url, enabled: true });
+                                self.persist_config();
+                                self.new_name.clear();
+                                self.new_url.clear();
+                                drop(guard);
+                                self.request_refresh();
+                            }
+                        }
+                    });
+
+                    if ui
+                        .add(egui::Button::new(RichText::new("Marchează tot ca citit").size(12.0)))
+                        .clicked()
+                    {
+                        self.mark_all_read();
+                    }
 
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                         ui.add_space(8.0);
@@ -297,88 +429,242 @@ impl eframe::App for NewsApp {
                         let refresh_label = if self.loading { "Se actualizează…" } else { "⟳ Actualizează acum" };
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(refresh_label).color(Color32::WHITE).strong())
-                                    .fill(ACCENT)
-                                    .min_size(egui::vec2(ui.available_width(), 32.0)),
+                                egui::Button::new(
+                                    RichText::new(refresh_label).color(Color32::WHITE).strong(),
+                                )
+                                .fill(self.theme.accent)
+                                .min_size(egui::vec2(ui.available_width(), 32.0)),
                             )
                             .clicked()
                         {
                             self.request_refresh();
                         }
                         ui.add_space(6.0);
-                        ui.label(RichText::new("auto-refresh la fiecare oră").size(11.0).color(MUTED));
+                        ui.label(RichText::new("auto-refresh la fiecare oră").size(11.0).color(self.theme.muted));
                         let updated = match self.last_update {
                             Some(t) => format!("Actualizat: {}", t.format("%H:%M, %d.%m")),
                             None => "Niciun update încă".to_string(),
                         };
-                        ui.label(RichText::new(updated).size(11.0).color(MUTED));
+                        ui.label(RichText::new(updated).size(11.0).color(self.theme.muted));
                     });
-                });
-            });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::same(16)))
-            .show(ctx, |ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        let search_width = (ui.available_width() - 220.0).max(260.0);
-                        ui.add_sized(
-                            [search_width, 30.0],
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("🔍  Caută în titluri și descrieri…"),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let dot_color = if self.status_ok { OK_GREEN } else { WARN_ORANGE };
-                            let (_rect, _resp) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                            ui.painter().circle_filled(_rect.center(), 4.0, dot_color);
-                            ui.label(RichText::new(&self.status).size(12.0).color(MUTED));
-                        });
-                    });
-                    ui.add_space(10.0);
-
-                    let items = self.visible_articles();
-                    if items.is_empty() && self.loading {
-                        ui.add_space(40.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Se descarcă știrile…").size(16.0).color(MUTED));
-                        });
-                        return;
-                    }
-                    if items.is_empty() {
-                        ui.add_space(40.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Nicio știre nu se potrivește.").size(16.0).color(MUTED));
-                            ui.label(RichText::new("Încearcă alt filtru sau apasă „Actualizează acum”.").size(13.0).color(MUTED));
-                        });
-                        return;
-                    }
-
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-                            for article in items {
-                                article_card(ui, article);
-                            }
-                            ui.add_space(16.0);
-                        });
                 });
             });
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.closing.store(true, Ordering::SeqCst);
-        let (lock, cvar) = &*self.refresh;
-        *lock.lock().unwrap() = true;
-        cvar.notify_all();
+    fn render_main(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(self.theme.bg).inner_margin(egui::Margin::same(16)))
+            .show(ctx, |ui| {
+                if self.detail.is_some() {
+                    self.render_detail(ui);
+                    return;
+                }
+                self.render_list(ui);
+            });
+    }
+
+    fn render_list(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        ui.horizontal(|ui| {
+            let search_width = (ui.available_width() - 250.0).max(220.0);
+            ui.add_sized(
+                [search_width, 30.0],
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("🔍  Caută în titluri și descrieri…"),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (_rect, _resp) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                let dot = if self.status_ok { theme.ok } else { theme.warn };
+                ui.painter().circle_filled(_rect.center(), 4.0, dot);
+                ui.label(RichText::new(&self.status).size(12.0).color(theme.muted));
+                ui.add_space(8.0);
+                if ui
+                    .button(RichText::new("A−").size(13.0))
+                    .on_hover_text("Micșorează fontul")
+                    .clicked()
+                {
+                    self.set_font_scale(ui.ctx(), self.font_scale - 0.1);
+                }
+                if ui
+                    .button(RichText::new("A+").size(13.0))
+                    .on_hover_text("Mărește fontul")
+                    .clicked()
+                {
+                    self.set_font_scale(ui.ctx(), self.font_scale + 0.1);
+                }
+                if ui
+                    .button(if theme.dark { "☀" } else { "🌙" })
+                    .on_hover_text(if theme.dark { "Temă luminoasă" } else { "Temă întunecată" })
+                    .clicked()
+                {
+                    let dark = !theme.dark;
+                    self.set_theme(ui.ctx(), dark);
+                }
+            });
+        });
+        ui.add_space(10.0);
+
+        let items = self.visible_articles();
+        if items.is_empty() && self.loading {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Se descarcă știrile…").size(16.0).color(theme.muted));
+            });
+            return;
+        }
+        if items.is_empty() {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Nicio știre nu se potrivește.").size(16.0).color(theme.muted));
+                ui.label(
+                    RichText::new("Încearcă alt filtru sau apasă „Actualizează acum”.")
+                        .size(13.0)
+                        .color(theme.muted),
+                );
+            });
+            return;
+        }
+
+        let mut clicked: Option<Article> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
+                let mut last_day = String::new();
+                for article in items {
+                    let day = day_label(article.published);
+                    if day != last_day {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(&day).size(13.0).strong().color(theme.muted));
+                        ui.add_space(2.0);
+                        last_day = day;
+                    }
+                    let is_read = !article.link.is_empty() && self.read.contains(&article.link);
+                    if article_card(ui, article, &theme, is_read) {
+                        clicked = Some(article.clone());
+                    }
+                }
+                ui.add_space(16.0);
+            });
+
+        if let Some(a) = clicked {
+            self.open_detail(a);
+        }
+    }
+
+    fn render_detail(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        let Some(a) = self.detail.clone() else { return };
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_max_width(760.0);
+                if ui.button("← Înapoi  (Esc)").clicked() {
+                    self.detail = None;
+                    return;
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new(&a.title).size(21.0).strong().color(theme.text));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&a.source).size(13.0).strong().color(theme.accent));
+                    let ago = time_ago(a.published);
+                    if !ago.is_empty() {
+                        ui.label(RichText::new(format!("• {ago}")).size(13.0).color(theme.muted));
+                    }
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+                if a.summary.is_empty() {
+                    ui.label(
+                        RichText::new("Această sursă nu oferă un rezumat pentru articol.")
+                            .size(14.0)
+                            .color(theme.muted),
+                    );
+                } else {
+                    ui.label(RichText::new(&a.summary).size(16.0).color(theme.text));
+                }
+                ui.add_space(16.0);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("↗  Deschide articolul complet în browser")
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(theme.accent)
+                        .min_size(egui::vec2(320.0, 34.0)),
+                    )
+                    .clicked()
+                {
+                    open_in_browser(if a.link.is_empty() { &a.title } else { &a.link });
+                }
+            });
+    }
+
+    fn source_row(
+        &self,
+        ui: &mut egui::Ui,
+        name: &str,
+        selected: bool,
+        count: usize,
+        _id: Option<&str>,
+    ) -> bool {
+        let theme = self.theme;
+        let text = RichText::new(name).size(14.0);
+        let text = if selected {
+            text.strong().color(theme.accent)
+        } else {
+            text.color(theme.text)
+        };
+        let btn = ui.add(
+            egui::Button::new(text)
+                .fill(if selected {
+                    theme.accent.gamma_multiply(0.15)
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .min_size(egui::vec2(ui.available_width().min(140.0), 26.0)),
+        );
+        if ui.is_rect_visible(btn.rect) {
+            ui.painter().text(
+                btn.rect.right_center() - egui::vec2(8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(12.0),
+                theme.muted,
+            );
+        }
+        btn.clicked()
     }
 }
 
-fn article_card(ui: &mut egui::Ui, article: &Article) {
+fn day_label(published: Option<DateTime<Utc>>) -> String {
+    match published {
+        None => "Fără dată".to_string(),
+        Some(dt) => {
+            let d = dt.with_timezone(&Local).date_naive();
+            let today = Local::now().date_naive();
+            if d == today {
+                "Astăzi".to_string()
+            } else if d == today - chrono::Duration::days(1) {
+                "Ieri".to_string()
+            } else if d.year() == today.year() {
+                d.format("%d %B").to_string()
+            } else {
+                d.format("%d.%m.%Y").to_string()
+            }
+        }
+    }
+}
+
+fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool) -> bool {
+    let title_color = if read { theme.muted } else { theme.text };
     let frame = egui::Frame::NONE
-        .fill(CARD)
+        .fill(theme.card)
         .corner_radius(egui::CornerRadius::same(10))
-        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0xE8, 0xEC, 0xF1)))
+        .stroke(egui::Stroke::new(1.0_f32, theme.border))
         .inner_margin(egui::Margin::symmetric(14, 10))
         .outer_margin(egui::Margin::symmetric(0, 3));
 
@@ -386,22 +672,28 @@ fn article_card(ui: &mut egui::Ui, article: &Article) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
-                ui.label(RichText::new(&article.title).size(16.5).strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    if !read {
+                        let (_r, _resp) =
+                            ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                        ui.painter().circle_filled(_r.center(), 3.0, theme.accent);
+                        ui.add_space(2.0);
+                    }
+                    ui.label(RichText::new(&article.title).size(16.5).strong().color(title_color));
+                });
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&article.source).size(12.0).strong().color(ACCENT));
+                    ui.label(RichText::new(&article.source).size(12.0).strong().color(theme.accent));
                     let ago = time_ago(article.published);
                     if !ago.is_empty() {
-                        ui.label(RichText::new(format!("• {ago}")).size(12.0).color(MUTED));
+                        ui.label(RichText::new(format!("• {ago}")).size(12.0).color(theme.muted));
                     }
                 });
                 if !article.summary.is_empty() {
                     ui.add_space(2.0);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(&article.summary).size(13.5).color(MUTED),
-                        )
-                        .truncate(),
+                        egui::Label::new(RichText::new(&article.summary).size(13.5).color(theme.muted))
+                            .truncate(),
                     );
                 }
             });
@@ -411,82 +703,32 @@ fn article_card(ui: &mut egui::Ui, article: &Article) {
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if response.clicked() {
-        if article.link.is_empty() {
-            open_in_browser(&article.title);
-        } else {
-            open_in_browser(&article.link);
-        }
-    }
-}
-
-fn source_row(
-    ui: &mut egui::Ui,
-    name: &str,
-    selected: bool,
-    count: usize,
-    _id: Option<&str>,
-) -> bool {
-    let text = RichText::new(name).size(14.0);
-    let text = if selected { text.strong().color(ACCENT) } else { text.color(TEXT) };
-    let btn = ui.add(
-        egui::Button::new(text)
-            .fill(if selected {
-                Color32::from_rgb(0xE8, 0xEF, 0xFD)
-            } else {
-                Color32::TRANSPARENT
-            })
-            .min_size(egui::vec2(ui.available_width().min(140.0), 26.0)),
-    );
-    if ui.is_rect_visible(btn.rect) {
-        ui.painter().text(
-            btn.rect.right_center() - egui::vec2(8.0, 0.0),
-            egui::Align2::RIGHT_CENTER,
-            count.to_string(),
-            egui::FontId::proportional(12.0),
-            MUTED,
-        );
-    }
-    btn.clicked()
+    response.clicked()
 }
 
 fn open_in_browser(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
-fn builtin_merge(config_path: &Option<std::path::PathBuf>) -> Vec<FeedSource> {
-    let mut merged = Vec::new();
-    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(path) = config_path {
-        if let Ok(data) = std::fs::read_to_string(path) {
-            if let Ok(cfg) = serde_json::from_str::<Config>(&data) {
-                for src in cfg.sources {
-                    seen_ids.insert(src.id.clone());
-                    merged.push(src);
-                }
-            }
-        }
-    }
-    for mut builtin in crate::feed::builtin_sources() {
+fn builtin_merge(saved: Option<&Vec<FeedSource>>) -> Vec<FeedSource> {
+    let mut merged: Vec<FeedSource> = saved.cloned().unwrap_or_default();
+    for builtin in crate::feed::builtin_sources() {
         if let Some(existing) = merged.iter_mut().find(|s| s.id == builtin.id) {
             existing.name = builtin.name.clone();
             existing.url = builtin.url.clone();
-        } else {
-            if seen_ids.contains(&builtin.id) {
-                continue;
-            }
-            builtin.enabled = builtin.id != "guardian" && builtin.id != "npr";
-            merged.push(builtin);
+        } else if !merged.iter().any(|s| s.id == builtin.id) {
+            let mut b = builtin;
+            b.enabled = b.id != "guardian" && b.id != "npr";
+            merged.push(b);
         }
     }
     merged
 }
 
-fn save_config(path: &Option<std::path::PathBuf>, sources: &[FeedSource]) {
+fn save_config(path: &Option<std::path::PathBuf>, sources: &[FeedSource], extra: Option<&Config>) {
     if let Some(path) = path {
-        let cfg = Config {
-            sources: sources.to_vec(),
-        };
+        let mut cfg = extra.cloned().unwrap_or_default();
+        cfg.sources = sources.to_vec();
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
             let _ = std::fs::write(path, json);
         }
@@ -507,23 +749,27 @@ fn count_by_source(articles: &[Article]) -> HashMap<String, usize> {
     map
 }
 
-fn configure_style(ctx: &egui::Context) {
-    let mut vis = egui::Visuals::light();
-    vis.panel_fill = CARD;
-    vis.window_fill = CARD;
-    vis.extreme_bg_color = Color32::from_rgb(0xF1, 0xF4, 0xF8);
-    vis.faint_bg_color = Color32::from_rgb(0xF1, 0xF4, 0xF8);
-    vis.override_text_color = Some(TEXT);
-    vis.selection.bg_fill = ACCENT.gamma_multiply(0.25);
-    vis.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    vis.widgets.noninteractive.bg_fill = CARD;
-    vis.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
-    vis.widgets.inactive.bg_fill = Color32::from_rgb(0xF0, 0xF3, 0xF7);
-    vis.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
-    vis.widgets.hovered.bg_fill = CARD_HOVER;
-    vis.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    vis.widgets.active.bg_fill = Color32::from_rgb(0xE0, 0xE9, 0xFC);
-    vis.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+fn configure_style(ctx: &egui::Context, theme: &Theme) {
+    let mut vis = if theme.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    vis.panel_fill = theme.card;
+    vis.window_fill = theme.card;
+    vis.extreme_bg_color = theme.faint;
+    vis.faint_bg_color = theme.faint;
+    vis.override_text_color = Some(theme.text);
+    vis.selection.bg_fill = theme.accent.gamma_multiply(0.25);
+    vis.selection.stroke = egui::Stroke::new(1.0_f32, theme.accent);
+    vis.widgets.noninteractive.bg_fill = theme.card;
+    vis.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, theme.text);
+    vis.widgets.inactive.bg_fill = theme.faint;
+    vis.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, theme.text);
+    vis.widgets.hovered.bg_fill = theme.card_hover;
+    vis.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, theme.accent);
+    vis.widgets.active.bg_fill = theme.accent.gamma_multiply(0.25);
+    vis.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, theme.accent);
     for w in [
         &mut vis.widgets.inactive,
         &mut vis.widgets.hovered,
