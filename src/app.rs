@@ -122,6 +122,8 @@ pub struct NewsApp {
     text_trans_requested: HashSet<String>,
     trans_busy: bool,
     text_trans_busy: bool,
+    trans_started: Option<std::time::Instant>,
+    text_trans_started: Option<std::time::Instant>,
     auto_translate: bool,
     show_original: bool,
 }
@@ -232,6 +234,8 @@ impl NewsApp {
             text_trans_requested: HashSet::new(),
             trans_busy: false,
             text_trans_busy: false,
+            trans_started: None,
+            text_trans_started: None,
             auto_translate,
             show_original: false,
         }
@@ -389,6 +393,7 @@ impl eframe::App for NewsApp {
 
         while let Ok((link, detected, title_t, summary_t)) = self.trans_rx.try_recv() {
             self.trans_busy = false;
+            self.trans_started = None;
             if detected.is_empty() {
                 continue;
             }
@@ -400,6 +405,12 @@ impl eframe::App for NewsApp {
 
         while let Ok((link, res, title_t)) = self.text_trans_rx.try_recv() {
             self.text_trans_busy = false;
+            self.text_trans_started = None;
+            if let Err(e) = &res {
+                if std::env::var("NEWSREADER_DEBUG").as_deref() == Ok("1") {
+                    eprintln!("[texttrans] FAILED: {e}");
+                }
+            }
             match res {
                 Ok((text, lang)) => {
                     if lang == "ro" {
@@ -419,7 +430,11 @@ impl eframe::App for NewsApp {
             }
         }
 
-        if self.auto_translate && !self.trans_busy {
+        let list_timed_out = self
+            .trans_started
+            .map(|t| t.elapsed() > std::time::Duration::from_secs(90))
+            .unwrap_or(false);
+        if self.auto_translate && (!self.trans_busy || list_timed_out) {
             let ro_names: HashSet<String> = {
                 let guard = self.sources.lock().unwrap();
                 guard
@@ -453,22 +468,27 @@ impl eframe::App for NewsApp {
                     eprintln!("[trans] spawning for: {}", &a.title);
                 }
                 self.trans_busy = true;
+                self.trans_started = Some(std::time::Instant::now());
                 let link = a.link.clone();
                 let title = a.title.clone();
                 let summary = a.summary.clone();
                 let tx = self.trans_tx.clone();
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
-                    let mut detected = String::new();
                     let mut title_t = None;
                     let mut summary_t = None;
-                    match crate::feed::translate_text(&title, "ro") {
+                    let detected = match crate::feed::translate_text(&title, "ro") {
                         Ok((t, lang)) => {
-                            detected = lang.clone();
                             title_t = Some(t);
+                            lang
                         }
-                        Err(_) => {}
-                    }
+                        Err(e) => {
+                            if std::env::var("NEWSREADER_DEBUG").as_deref() == Ok("1") {
+                                eprintln!("[trans] title FAILED: {e}");
+                            }
+                            "err".to_string()
+                        }
+                    };
                     if title_t.is_some() && !summary.is_empty() {
                         if let Ok((s, _)) = crate::feed::translate_text(&summary, "ro") {
                             summary_t = Some(s);
@@ -484,7 +504,13 @@ impl eframe::App for NewsApp {
         }
 
         let link_of = self.detail.as_ref().map(|d| d.link.clone()).unwrap_or_default();
-        if (self.auto_translate || self.text_trans_requested.contains(&link_of)) && !self.text_trans_busy {
+        let trans_timed_out = self
+            .text_trans_started
+            .map(|t| t.elapsed() > std::time::Duration::from_secs(90))
+            .unwrap_or(false);
+        if (self.auto_translate || self.text_trans_requested.contains(&link_of))
+            && (!self.text_trans_busy || trans_timed_out)
+        {
             if let Some(a) = self.detail.clone() {
                 if !a.link.is_empty()
                     && self.article_texts.contains_key(&a.link)
@@ -497,6 +523,7 @@ impl eframe::App for NewsApp {
                     };
                     if lang_ok {
                         self.text_trans_busy = true;
+                        self.text_trans_started = Some(std::time::Instant::now());
                         let link = a.link.clone();
                         let text = self.article_texts[&a.link].clone();
                         let tx = self.text_trans_tx.clone();
@@ -581,7 +608,7 @@ impl NewsApp {
                                 self.persist_config();
                             }
                             if self.source_row(ui, &src.name, is_sel, count, None) {
-                                self.selected = Some(src.id.clone());
+                                self.selected = Some(src.name.clone());
                             }
                             if !src.builtin() && ui.small_button("×").clicked() {
                                 let mut guard = self.sources.lock().unwrap();
@@ -728,7 +755,14 @@ impl NewsApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("🌐 RO").size(13.0).strong(),
+                            RichText::new("🌐 RO")
+                                .size(13.0)
+                                .strong()
+                                .color(if self.auto_translate {
+                                    Color32::WHITE
+                                } else {
+                                    theme.text
+                                }),
                         )
                         .fill(if self.auto_translate {
                             theme.accent
