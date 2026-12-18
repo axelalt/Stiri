@@ -1,6 +1,6 @@
 [package]
 name = "newsreader"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 description = "Cititor de stiri modern: surse verificate, fara paywall, auto-refresh la fiecare ora"
 license = "MIT"
