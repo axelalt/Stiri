@@ -14,11 +14,16 @@ fi
 
 TARGET=${TARGET:-}
 if [ -z "$TARGET" ]; then
-  if command -v musl-gcc >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-musl; then
-    TARGET=x86_64-unknown-linux-musl
-    export CC_x86_64_unknown_linux_musl=musl-gcc
-  else
-    TARGET=x86_64-unknown-linux-gnu
+  TARGET=x86_64-unknown-linux-gnu
+  if command -v musl-gcc >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
+    rustup target add x86_64-unknown-linux-musl >/dev/null 2>&1 || true
+    SYSROOT=$(rustc --print sysroot 2>/dev/null || true)
+    if [ -n "$SYSROOT" ] && [ -d "$SYSROOT/lib/rustlib/x86_64-unknown-linux-musl" ]; then
+      TARGET=x86_64-unknown-linux-musl
+      export CC_x86_64_unknown_linux_musl=musl-gcc
+    else
+      echo "Atenție: target-ul musl nu e disponibil, construiesc pe target-ul gnu standard." >&2
+    fi
   fi
 fi
 echo "Build target: $TARGET"
