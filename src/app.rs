@@ -119,6 +119,7 @@ pub struct NewsApp {
     text_trans_rx: Receiver<TextTransMsg>,
     text_translations: HashMap<String, String>,
     text_trans_failed: HashSet<String>,
+    text_trans_requested: HashSet<String>,
     trans_busy: bool,
     text_trans_busy: bool,
     auto_translate: bool,
@@ -178,7 +179,8 @@ impl NewsApp {
         let (text_tx, text_rx) = channel::<TextMsg>();
         let (trans_tx, trans_rx) = channel::<TransMsg>();
         let (text_trans_tx, text_trans_rx) = channel::<TextTransMsg>();
-        let auto_translate = saved_cfg.as_ref().map(|c| c.auto_translate).unwrap_or(false);
+        let auto_translate = saved_cfg.as_ref().map(|c| c.auto_translate).unwrap_or(false)
+            || std::env::var("NEWSREADER_AUTOTRANSLATE").as_deref() == Ok("1");
 
         spawn_worker(
             cc.egui_ctx.clone(),
@@ -227,6 +229,7 @@ impl NewsApp {
             text_trans_rx,
             text_translations: HashMap::new(),
             text_trans_failed: HashSet::new(),
+            text_trans_requested: HashSet::new(),
             trans_busy: false,
             text_trans_busy: false,
             auto_translate,
@@ -247,6 +250,18 @@ impl NewsApp {
             read_links: self.read.iter().cloned().collect(),
             auto_translate: self.auto_translate,
         }
+    }
+
+    fn set_translate(&mut self, on: bool) {
+        self.auto_translate = on;
+        if !on {
+            self.translations.clear();
+            self.text_translations.clear();
+            self.langs.clear();
+            self.text_trans_failed.clear();
+            self.text_trans_requested.clear();
+        }
+        self.persist_config();
     }
 
     fn set_theme(&mut self, ctx: &egui::Context, dark: bool) {
@@ -434,6 +449,9 @@ impl eframe::App for NewsApp {
                 .next()
                 .cloned();
             if let Some(a) = candidate {
+                if std::env::var("NEWSREADER_DEBUG").as_deref() == Ok("1") {
+                    eprintln!("[trans] spawning for: {}", &a.title);
+                }
                 self.trans_busy = true;
                 let link = a.link.clone();
                 let title = a.title.clone();
@@ -456,13 +474,17 @@ impl eframe::App for NewsApp {
                             summary_t = Some(s);
                         }
                     }
+                    if std::env::var("NEWSREADER_DEBUG").as_deref() == Ok("1") {
+                        eprintln!("[trans] link={link} detected={detected} title_ok={} summary_ok={}", title_t.is_some(), summary_t.is_some());
+                    }
                     let _ = tx.send((link, detected, title_t, summary_t));
                     ctx.request_repaint();
                 });
             }
         }
 
-        if self.auto_translate && !self.text_trans_busy {
+        let link_of = self.detail.as_ref().map(|d| d.link.clone()).unwrap_or_default();
+        if (self.auto_translate || self.text_trans_requested.contains(&link_of)) && !self.text_trans_busy {
             if let Some(a) = self.detail.clone() {
                 if !a.link.is_empty()
                     && self.article_texts.contains_key(&a.link)
@@ -615,25 +637,6 @@ impl NewsApp {
                         self.mark_all_read();
                     }
 
-                    ui.add_space(2.0);
-                    let mut tr = self.auto_translate;
-                    if ui
-                        .checkbox(
-                            &mut tr,
-                            RichText::new("Traducere în română").size(12.5),
-                        )
-                        .on_hover_text("Titlurile, rezumatele și articolele din limbi străine se traduc automat (Google Translate, gratuit)")
-                        .changed()
-                    {
-                        self.auto_translate = tr;
-                        if !tr {
-                            self.translations.clear();
-                            self.text_translations.clear();
-                            self.langs.clear();
-                            self.text_trans_failed.clear();
-                        }
-                        self.persist_config();
-                    }
 
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                         ui.add_space(8.0);
@@ -721,6 +724,23 @@ impl NewsApp {
                 {
                     let dark = !theme.dark;
                     self.set_theme(ui.ctx(), dark);
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("🌐 RO").size(13.0).strong(),
+                        )
+                        .fill(if self.auto_translate {
+                            theme.accent
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::new(1.0_f32, theme.accent)),
+                    )
+                    .on_hover_text("Traducere automată în română pentru sursele străine")
+                    .clicked()
+                {
+                    self.set_translate(!self.auto_translate);
                 }
             });
         });
@@ -844,6 +864,23 @@ impl NewsApp {
                         self.show_original = !self.show_original;
                     }
                     ui.add_space(6.0);
+                } else if !a.link.is_empty()
+                    && orig.is_some()
+                    && !self.auto_translate
+                    && !self.text_translations.contains_key(&a.link)
+                    && !self.text_trans_failed.contains(&a.link)
+                {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("🌐 Traducerea în română").size(12.0),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.text_trans_requested.insert(a.link.clone());
+                    }
+                    ui.add_space(6.0);
                 }
 
                 let body: Option<String> = if self.show_original {
@@ -854,7 +891,8 @@ impl NewsApp {
 
                 match body {
                     Some(text) => {
-                        let translating = self.auto_translate
+                        let translating = (self.auto_translate
+                            || self.text_trans_requested.contains(&a.link))
                             && trans.is_none()
                             && !self.show_original
                             && !fetch_failed
