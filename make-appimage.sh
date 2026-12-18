@@ -58,6 +58,16 @@ chmod +x AppDir/AppRun AppDir/usr/bin/newsreader
 
 VERSION=$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)
 APPIMAGETOOL=${APPIMAGETOOL:-appimagetool}
+if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
+  if [ ! -x bin/appimagetool ]; then
+    echo "appimagetool nu e instalat; îl descarc în ./bin ..."
+    mkdir -p bin
+    curl -sL -o bin/appimagetool \
+      https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+      && chmod +x bin/appimagetool
+  fi
+  APPIMAGETOOL=bin/appimagetool
+fi
 RUNTIME_ARGS=""
 [ -n "$RUNTIME_FILE" ] && RUNTIME_ARGS="--runtime-file $RUNTIME_FILE"
 if command -v "$APPIMAGETOOL" >/dev/null 2>&1; then

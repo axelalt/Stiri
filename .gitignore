@@ -2,3 +2,4 @@
 AppDir/
 *.AppImage
 squashfs-root/
+bin/appimagetool

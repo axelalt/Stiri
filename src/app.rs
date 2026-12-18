@@ -378,7 +378,7 @@ fn article_card(ui: &mut egui::Ui, article: &Article) {
     let frame = egui::Frame::NONE
         .fill(CARD)
         .corner_radius(egui::CornerRadius::same(10))
-        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0xE8, 0xEC, 0xF1)))
+        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0xE8, 0xEC, 0xF1)))
         .inner_margin(egui::Margin::symmetric(14, 10))
         .outer_margin(egui::Margin::symmetric(0, 3));
 
@@ -515,15 +515,15 @@ fn configure_style(ctx: &egui::Context) {
     vis.faint_bg_color = Color32::from_rgb(0xF1, 0xF4, 0xF8);
     vis.override_text_color = Some(TEXT);
     vis.selection.bg_fill = ACCENT.gamma_multiply(0.25);
-    vis.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+    vis.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
     vis.widgets.noninteractive.bg_fill = CARD;
-    vis.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    vis.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
     vis.widgets.inactive.bg_fill = Color32::from_rgb(0xF0, 0xF3, 0xF7);
-    vis.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    vis.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
     vis.widgets.hovered.bg_fill = CARD_HOVER;
-    vis.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, ACCENT);
+    vis.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     vis.widgets.active.bg_fill = Color32::from_rgb(0xE0, 0xE9, 0xFC);
-    vis.widgets.active.fg_stroke = egui::Stroke::new(1.0, ACCENT);
+    vis.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
     for w in [
         &mut vis.widgets.inactive,
         &mut vis.widgets.hovered,
