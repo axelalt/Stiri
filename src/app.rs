@@ -13,6 +13,103 @@ type TextMsg = (String, Result<String, String>);
 type TransMsg = (String, String, Option<String>, Option<String>);
 type TextTransMsg = (String, Result<(String, String), String>, Option<String>);
 
+pub const CATEGORIES: &[(&str, &str)] = &[
+    ("all", "Toate"),
+    ("national", "Naționale"),
+    ("international", "Internaționale"),
+    ("local", "Locale · Banat"),
+    ("it", "IT"),
+    ("ai", "AI"),
+    ("linux", "Linux & Mesh"),
+    ("foto", "Foto"),
+    ("sport", "Sport"),
+    ("fun", "Divertisment"),
+];
+
+fn norm(s: &str) -> String {
+    s.to_lowercase()
+        .replace('ș', "s")
+        .replace('ț', "t")
+        .replace('ă', "a")
+        .replace('â', "i")
+        .replace('î', "i")
+}
+
+fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) -> bool {
+    let id = id_of.get(&a.source).map(|s| s.as_str()).unwrap_or("");
+    let hay = norm(&format!("{} {}", a.title, a.summary));
+    let hay_raw = format!("{} {}", a.title, a.summary);
+    let has = |words: &[&str]| words.iter().any(|w| hay.contains(w));
+    let has_ai_upper = hay_raw
+        .split(|c: char| {
+            c.is_whitespace() || "(,.:;\"„”'-)".contains(c)
+        })
+        .any(|w| w == "AI" || w == "A.I." || w == "Ai.");
+
+    match cat {
+        "all" => true,
+        "national" => matches!(id, "mediafax" | "digi24" | "g4media" | "hotnews"),
+        "international" => matches!(id, "dw" | "bbc" | "guardian" | "npr"),
+        "local" => {
+            id == "tion"
+                || has(&[
+                    "timisoara", "timis", "banat", "lugoj", "resita", "caransebes",
+                    "banatul", "recas", "gatoya", "mehala", "fabric timisoara",
+                ])
+        }
+        "it" => {
+            matches!(id, "hn" | "arstechnica" | "theverge" | "omgubuntu" | "9to5linux" | "itsfoss")
+                || has(&[
+                    "tehnologie", "software", "cyber", "cibersecuritate", "internet",
+                    "smartphone", "telefon mobil", "gadget", "laptop", "semiconductor",
+                    "5g", "6g", "apple", "google", "microsoft", "samsung", "nvidia",
+                    "intel", "chip", "aplicatie", "aplicatia", "aplicatii", "brows",
+                    "chrome", "windows", "android", "ios", "privacy", "confidentialitate",
+                    "hack", " date ", "digital",
+                ])
+        }
+        "ai" => {
+            has_ai_upper
+                || has(&[
+                    "inteligenta artificiala", "a.i.", "chatgpt", "openai", "gemini",
+                    "llm", "artificial intelligence", "machine learning", "deep learning",
+                    "chatbot", "anthropic", "copilot", "model de limbaj", "neural",
+                    "retea neuronala", "agentic", "midjourney", "sora",
+                ])
+                || (matches!(id, "hn" | "arstechnica" | "theverge") && has(&[" ai ", "-ai", "ai "]))
+        }
+        "linux" => {
+            matches!(id, "omgubuntu" | "9to5linux" | "itsfoss")
+                || has(&[
+                    "linux", "meshcore", "meshtastic", "lora", "kernel", "ubuntu",
+                    "fedora", "debian", "arch linux", "gnome", "kde", "open source",
+                    "open-source", "opensource", "gnu/", "distro", "flatpak", "wayland",
+                    "mesh network", "ham radio", "radio amator", "retelistica",
+                    "comutator", "comanda linux", "terminal",
+                ])
+        }
+        "foto" => {
+            id == "petapixel"
+                || has(&[
+                    "foto", "fotografie", "fotograf", "photography", "photo ",
+                    "camera", "obiectiv", "canon", "nikon", "sony a7", "dji",
+                ])
+        }
+        "sport" => has(&[
+            "sport", "meci", "championship", "fotbal", "tenis", "handbal", "rugby",
+            "olimpic", "liga ", "golul", "gol ", "victorie", "turneu", "campionat",
+            "formula 1", "f1 ", "steaua", "rapid", "dinamo", "ucraina", "premier league",
+        ]),
+        "fun" => has(&[
+            "film", "serial", "muzica", "concert", "festival", "spectacol", "teatru",
+            "vedeta", "showbiz", "cinema", "netflix", "disney", "premiile", "grammy",
+            "eurovision", "jocuri", "gaming", "playstation", "xbox", "nintendo",
+            "vacanta", "turism", "umor", "recensamant spectacle",
+        ]),
+        _ => true,
+    }
+}
+
 enum WorkerMsg {
     FetchDone(FetchResult),
 }
@@ -127,6 +224,8 @@ pub struct NewsApp {
     text_trans_started: Option<std::time::Instant>,
     auto_translate: bool,
     show_original: bool,
+    category: &'static str,
+    cat_counts: HashMap<String, usize>,
 }
 
 fn config_dir() -> Option<std::path::PathBuf> {
@@ -194,6 +293,16 @@ impl NewsApp {
         );
 
         let counts = count_by_source(&articles);
+        let cat_counts = {
+            let id_of: HashMap<String, String> =
+                sources.lock().unwrap().iter().map(|s| (s.name.clone(), s.id.clone())).collect();
+            let mut m: HashMap<String, usize> = HashMap::new();
+            for (cid, _) in CATEGORIES {
+                let n = articles.iter().filter(|a| article_in_category(a, cid, &id_of)).count();
+                m.insert(cid.to_string(), n);
+            }
+            m
+        };
         Self {
             sources,
             articles,
@@ -240,6 +349,8 @@ impl NewsApp {
             last_trans_error: None,
             auto_translate,
             show_original: false,
+            category: "all",
+            cat_counts,
         }
     }
 
@@ -326,9 +437,19 @@ impl NewsApp {
 
     fn visible_articles(&self) -> Vec<&Article> {
         let query = self.search.to_lowercase();
+        let id_of: HashMap<String, String> = self
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| (s.name.clone(), s.id.clone()))
+            .collect();
         self.articles
             .iter()
             .filter(|a| {
+                if self.category != "all" && !article_in_category(a, self.category, &id_of) {
+                    return false;
+                }
                 if let Some(src) = &self.selected {
                     if &a.source != src {
                         return false;
@@ -362,6 +483,21 @@ impl eframe::App for NewsApp {
                         if !result.articles.is_empty() {
                             self.articles = result.articles;
                             self.counts = count_by_source(&self.articles);
+                            let id_of: HashMap<String, String> = self
+                                .sources
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .map(|s| (s.name.clone(), s.id.clone()))
+                                .collect();
+                            for (cid, _) in CATEGORIES {
+                                let n = self
+                                    .articles
+                                    .iter()
+                                    .filter(|a| article_in_category(a, cid, &id_of))
+                                    .count();
+                                self.cat_counts.insert(cid.to_string(), n);
+                            }
                             self.last_update = Some(Local::now());
                             self.save_cache();
                         }
@@ -451,7 +587,7 @@ impl eframe::App for NewsApp {
                     .filter(|s| {
                         matches!(
                             s.id.as_str(),
-                            "mediafax" | "digi24" | "g4media" | "hotnews"
+                            "mediafax" | "digi24" | "g4media" | "hotnews" | "tion"
                         )
                     })
                     .map(|s| s.name.clone())
@@ -618,6 +754,7 @@ impl NewsApp {
                             }
                             if self.source_row(ui, &src.name, is_sel, count, None) {
                                 self.selected = Some(src.name.clone());
+                                self.category = "all";
                             }
                             if !src.builtin() && ui.small_button("×").clicked() {
                                 let mut guard = self.sources.lock().unwrap();
@@ -794,7 +931,39 @@ impl NewsApp {
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
+
+        egui::ScrollArea::horizontal()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                for (cid, label) in CATEGORIES {
+                    let sel = self.category == *cid;
+                    let count = self.cat_counts.get(*cid).copied().unwrap_or(0);
+                    let text = if *cid == "all" {
+                        label.to_string()
+                    } else {
+                        format!("{label} · {count}")
+                    };
+                    let rt = RichText::new(text)
+                        .size(13.0)
+                        .strong()
+                        .color(if sel { Color32::WHITE } else { theme.text });
+                    let fill = if sel { theme.accent } else { theme.card };
+                    if ui
+                        .add(
+                            egui::Button::new(rt)
+                                .fill(fill)
+                                .stroke(egui::Stroke::new(1.0_f32, if sel { theme.accent } else { theme.border })),
+                        )
+                        .clicked()
+                    {
+                        self.category = cid;
+                        self.selected = None;
+                    }
+                }
+            });
+        ui.add_space(8.0);
 
         let items = self.visible_articles();
         if items.is_empty() && self.loading {
