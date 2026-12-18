@@ -9,6 +9,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+type TextMsg = (String, Result<String, String>);
+
 enum WorkerMsg {
     FetchDone(FetchResult),
 }
@@ -101,6 +103,10 @@ pub struct NewsApp {
     font_scale: f32,
     detail: Option<Article>,
     read: HashSet<String>,
+    text_tx: Sender<TextMsg>,
+    text_rx: Receiver<TextMsg>,
+    article_texts: HashMap<String, String>,
+    text_pending: HashSet<String>,
 }
 
 fn config_dir() -> Option<std::path::PathBuf> {
@@ -153,6 +159,7 @@ impl NewsApp {
         let refresh = Arc::new((Mutex::new(false), Condvar::new()));
         let closing = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel::<WorkerMsg>();
+        let (text_tx, text_rx) = channel::<TextMsg>();
 
         spawn_worker(
             cc.egui_ctx.clone(),
@@ -189,6 +196,10 @@ impl NewsApp {
             font_scale,
             detail: None,
             read,
+            text_tx,
+            text_rx,
+            article_texts: HashMap::new(),
+            text_pending: HashSet::new(),
         }
     }
 
@@ -218,10 +229,22 @@ impl NewsApp {
         self.persist_config();
     }
 
-    fn open_detail(&mut self, article: Article) {
+    fn open_detail(&mut self, ctx: &egui::Context, article: Article) {
         if !article.link.is_empty() {
             self.read.insert(article.link.clone());
             self.persist_config();
+            if !self.article_texts.contains_key(&article.link)
+                && self.text_pending.insert(article.link.clone())
+            {
+                let link = article.link.clone();
+                let tx = self.text_tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let res = crate::feed::fetch_article_text(&link);
+                    let _ = tx.send((link, res));
+                    ctx.request_repaint();
+                });
+            }
         }
         self.detail = Some(article);
     }
@@ -298,6 +321,13 @@ impl eframe::App for NewsApp {
                         self.loading = false;
                     }
                 }
+            }
+        }
+
+        while let Ok((link, res)) = self.text_rx.try_recv() {
+            self.text_pending.remove(&link);
+            if let Ok(text) = res {
+                self.article_texts.insert(link, text);
             }
         }
 
@@ -470,11 +500,13 @@ impl NewsApp {
                     self.render_detail(ui);
                     return;
                 }
-                self.render_list(ui);
+                if let Some(a) = self.render_list(ui) {
+                    self.open_detail(ctx, a);
+                }
             });
     }
 
-    fn render_list(&mut self, ui: &mut egui::Ui) {
+    fn render_list(&mut self, ui: &mut egui::Ui) -> Option<Article> {
         let theme = self.theme;
         ui.horizontal(|ui| {
             let controls_width = 190.0;
@@ -517,7 +549,7 @@ impl NewsApp {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("Se descarcă știrile…").size(16.0).color(theme.muted));
             });
-            return;
+            return None;
         }
         if items.is_empty() {
             ui.add_space(40.0);
@@ -529,7 +561,7 @@ impl NewsApp {
                         .color(theme.muted),
                 );
             });
-            return;
+            return None;
         }
 
         let mut clicked: Option<Article> = None;
@@ -554,9 +586,7 @@ impl NewsApp {
                 ui.add_space(16.0);
             });
 
-        if let Some(a) = clicked {
-            self.open_detail(a);
-        }
+        clicked
     }
 
     fn render_detail(&mut self, ui: &mut egui::Ui) {
@@ -571,7 +601,10 @@ impl NewsApp {
                     return;
                 }
                 ui.add_space(10.0);
-                ui.label(RichText::new(&a.title).size(21.0).strong().color(theme.text));
+                ui.add(
+                    egui::Label::new(RichText::new(&a.title).size(21.0).strong().color(theme.text))
+                        .wrap(),
+                );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&a.source).size(13.0).strong().color(theme.accent));
@@ -583,15 +616,68 @@ impl NewsApp {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(8.0);
-                if a.summary.is_empty() {
-                    ui.label(
-                        RichText::new("Această sursă nu oferă un rezumat pentru articol.")
-                            .size(14.0)
-                            .color(theme.muted),
-                    );
-                } else {
-                    ui.label(RichText::new(&a.summary).size(16.0).color(theme.text));
+
+                let full_text = self.article_texts.get(&a.link);
+                match full_text {
+                    Some(text) => {
+                        for para in text.split("\n\n") {
+                            let para = para.trim();
+                            if para.is_empty() {
+                                continue;
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(para).size(16.0).color(theme.text),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                        }
+                    }
+                    None if self.text_pending.contains(&a.link) => {
+                        ui.label(
+                            RichText::new("Se încarcă textul complet al articolului…")
+                                .size(15.0)
+                                .color(theme.muted),
+                        );
+                        ui.add_space(8.0);
+                        if !a.summary.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&a.summary).size(15.0).color(theme.muted),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                    None => {
+                        if a.summary.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "Această sursă nu oferă un rezumat, iar textul complet nu a putut fi preluat.",
+                                )
+                                .size(15.0)
+                                .color(theme.muted),
+                            );
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&a.summary).size(16.0).color(theme.text),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(
+                                    "Textul complet nu a putut fi preluat automat — deschide articolul în browser.",
+                                )
+                                .size(13.0)
+                                .color(theme.muted),
+                            );
+                        }
+                    }
                 }
+
                 ui.add_space(16.0);
                 if ui
                     .add(
@@ -686,7 +772,12 @@ fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool)
                         ui.painter().circle_filled(_r.center(), 3.0, theme.accent);
                         ui.add_space(2.0);
                     }
-                    ui.label(RichText::new(&article.title).size(16.5).strong().color(title_color));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&article.title).size(16.5).strong().color(title_color),
+                        )
+                        .wrap(),
+                    );
                 });
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {

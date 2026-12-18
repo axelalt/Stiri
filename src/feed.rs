@@ -51,8 +51,7 @@ pub struct FetchResult {
     pub error: Option<String>,
 }
 
-pub fn fetch_all(sources: &[FeedSource]) -> FetchResult {
-    let enabled: Vec<&FeedSource> = sources.iter().filter(|s| s.enabled).collect();
+pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) NewsReader/1.0")
         .timeout(Duration::from_secs(25))
@@ -64,19 +63,12 @@ pub fn fetch_all(sources: &[FeedSource]) -> FetchResult {
             }
         }
     }
-    let client = builder.build();
+    builder.build().unwrap_or_default()
+}
 
-    let client = match client {
-        Ok(c) => c,
-        Err(e) => {
-            return FetchResult {
-                articles: Vec::new(),
-                ok_sources: 0,
-                failed_sources: enabled.len(),
-                error: Some(format!("Nu pot initializa clientul HTTP: {e}")),
-            }
-        }
-    };
+pub fn fetch_all(sources: &[FeedSource]) -> FetchResult {
+    let enabled: Vec<&FeedSource> = sources.iter().filter(|s| s.enabled).collect();
+    let client = http_client();
 
     let mut handles = Vec::new();
     for src in &enabled {
@@ -419,5 +411,131 @@ mod net_tests {
         }
         assert!(res.ok_sources >= 6, "prea putine surse au raspuns");
         assert!(res.articles.len() >= 40, "prea putine stiri");
+    }
+}
+
+#[cfg(test)]
+mod diag_tests {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn empty_summary_stats() {
+        let res = fetch_all(&builtin_sources());
+        let mut by_src: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        for a in &res.articles {
+            let e = by_src.entry(a.source.clone()).or_insert((0, 0));
+            e.1 += 1;
+            if a.summary.trim().is_empty() { e.0 += 1; }
+        }
+        for (src, (empty, total)) in &by_src {
+            println!("{src}: {empty}/{total} fara rezumat");
+        }
+    }
+}
+
+pub fn fetch_article_text(url: &str) -> Result<String, String> {
+    if !url.starts_with("http") {
+        return Err("link invalid".to_string());
+    }
+    let client = http_client();
+    let resp = client
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .send()
+        .map_err(|e| format!("cerere esuata: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let html = resp.text().map_err(|e| format!("citire esuata: {e}"))?;
+    let text = extract_article_text(&html);
+    if text.chars().count() < 200 {
+        return Err("text insuficient gasit in pagina".to_string());
+    }
+    Ok(text.chars().take(20000).collect())
+}
+
+fn remove_blocks(html: &mut String, tag: &str) {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    loop {
+        let lower = html.to_lowercase();
+        let Some(start) = lower.find(&open) else { break };
+        let Some(rel_end) = lower[start..].find(&close) else {
+            html.truncate(start);
+            break;
+        };
+        let end = start + rel_end + close.len();
+        html.replace_range(start..end, " ");
+    }
+}
+
+pub fn extract_article_text(html: &str) -> String {
+    let mut work = html.to_string();
+
+    loop {
+        let Some(start) = work.find("<!--") else { break };
+        let Some(end_rel) = work[start..].find("-->") else { break };
+        let end = start + end_rel + 3;
+        work.replace_range(start..end, " ");
+    }
+    for tag in [
+        "script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "form", "iframe", "button", "select", "figure", "figcaption",
+    ] {
+        remove_blocks(&mut work, tag);
+    }
+
+    let lower_all = work.to_lowercase();
+    let region_start = lower_all.find("<article").map(|i| {
+        let gt = lower_all[i..].find('>').map(|g| i + g + 1).unwrap_or(i);
+        gt
+    });
+    let region_end = region_start
+        .and_then(|s| lower_all[s..].find("</article>").map(|e| s + e));
+    let region: &str = match (region_start, region_end) {
+        (Some(s), Some(e)) if e > s => &work[s..e],
+        _ => &work,
+    };
+
+    let lower = region.to_lowercase();
+    let mut cursor = 0usize;
+    let mut paras: Vec<String> = Vec::new();
+    while let Some(rel) = lower[cursor..].find("<p") {
+        let tag_start = cursor + rel;
+        let after = tag_start + 2;
+        let Some(next) = region[after..].chars().next() else { break };
+        if !(next == '>' || next == ' ' || next == '\n' || next == '\t' || next == '\r' || next == '/') {
+            cursor = after;
+            continue;
+        }
+        let Some(gt_rel) = lower[after..].find('>') else { break };
+        let content_start = after + gt_rel + 1;
+        let Some(end_rel) = lower[content_start..].find("</p") else { break };
+        let content_end = content_start + end_rel;
+        let text = clean_text(&region[content_start..content_end]);
+        cursor = content_end + 3;
+        if text.chars().count() >= 60 && !paras.last().map(|p: &String| p == &text).unwrap_or(false) {
+            paras.push(text);
+        }
+    }
+    paras.join("\n\n")
+}
+
+#[cfg(test)]
+mod extract_tests {
+    use super::*;
+    #[test]
+    fn extracts_article_text() {
+        let html = r#"<html><head><style>.x{color:red}</style><script>var a=1;</script></head>
+        <body><nav>Meniu cu linkuri Meniu cu linkuri</nav>
+        <article>
+        <p>Acesta este un paragraf suficient de lung pentru a fi considerat continut real al articolului citit de utilizator.</p>
+        <p>Al doilea paragraf la fel de lung, ca sa testam extractorul de text al aplicatiei noastre de stiri desktop.</p>
+        </article><footer>Copyright 2026 Toate drepturile rezervate</footer></body></html>"#;
+        let t = extract_article_text(html);
+        assert!(t.contains("paragraf suficient de lung"));
+        assert!(t.contains("al doilea paragraf".to_lowercase().as_str()) || t.contains("Al doilea paragraf"));
+        assert!(!t.contains("var a=1"));
+        assert!(!t.contains("Meniu"));
+        assert!(!t.contains("Copyright"));
     }
 }
