@@ -39,7 +39,20 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
     let id = id_of.get(&a.source).map(|s| s.as_str()).unwrap_or("");
     let hay = norm(&format!("{} {}", a.title, a.summary));
     let hay_raw = format!("{} {}", a.title, a.summary);
-    let has = |words: &[&str]| words.iter().any(|w| hay.contains(w));
+    let has_kw = |hay: &str, kw: &str| -> bool {
+        let single = kw.split_whitespace().count() == 1;
+        if !single {
+            return hay.contains(kw);
+        }
+        hay.match_indices(kw).any(|(i, _)| {
+            let before_ok = hay[..i]
+                .chars()
+                .next_back()
+                .map_or(true, |c| !c.is_alphanumeric());
+            before_ok
+        })
+    };
+    let has = |words: &[&str]| words.iter().any(|w| has_kw(&hay, w));
     let has_ai_upper = hay_raw
         .split(|c: char| {
             c.is_whitespace() || "(,.:;\"„”'-)".contains(c)
@@ -62,10 +75,10 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
                 || has(&[
                     "tehnologie", "software", "cyber", "cibersecuritate", "internet",
                     "smartphone", "telefon mobil", "gadget", "laptop", "semiconductor",
-                    "5g", "6g", "apple", "google", "microsoft", "samsung", "nvidia",
-                    "intel", "chip", "aplicatie", "aplicatia", "aplicatii", "brows",
-                    "chrome", "windows", "android", "ios", "privacy", "confidentialitate",
-                    "hack", " date ", "digital",
+                    "cip", "procesor", "processor", "5g", "6g", "apple", "google",
+                    "microsoft", "samsung", "nvidia", "amd", "aplicatie", "aplicatia",
+                    "aplicatii", "brows", "chrome", "windows", "android", "ios",
+                    "privacy", "confidentialitate", "hack", "digital",
                 ])
         }
         "ai" => {
@@ -76,35 +89,36 @@ fn article_in_category(a: &Article, cat: &str, id_of: &HashMap<String, String>) 
                     "chatbot", "anthropic", "copilot", "model de limbaj", "neural",
                     "retea neuronala", "agentic", "midjourney", "sora",
                 ])
-                || (matches!(id, "hn" | "arstechnica" | "theverge") && has(&[" ai ", "-ai", "ai "]))
+                || (matches!(id, "hn" | "arstechnica" | "theverge") && has(&["ai"]))
         }
         "linux" => {
             matches!(id, "omgubuntu" | "9to5linux" | "itsfoss")
                 || has(&[
-                    "linux", "meshcore", "meshtastic", "lora", "kernel", "ubuntu",
+                    "linux", "meshcore", "meshtastic", "lorawan", "kernel", "ubuntu",
                     "fedora", "debian", "arch linux", "gnome", "kde", "open source",
                     "open-source", "opensource", "gnu/", "distro", "flatpak", "wayland",
                     "mesh network", "ham radio", "radio amator", "retelistica",
-                    "comutator", "comanda linux", "terminal",
+                    "comanda linux",
                 ])
         }
         "foto" => {
             id == "petapixel"
                 || has(&[
-                    "foto", "fotografie", "fotograf", "photography", "photo ",
-                    "camera", "obiectiv", "canon", "nikon", "sony a7", "dji",
+                    "foto", "fotografie", "fotograf", "photography", "photo",
+                    "dslr", "mirrorless", "lens", "canon", "nikon", "sony a7", "dji",
                 ])
         }
         "sport" => has(&[
             "sport", "meci", "championship", "fotbal", "tenis", "handbal", "rugby",
-            "olimpic", "liga ", "golul", "gol ", "victorie", "turneu", "campionat",
-            "formula 1", "f1 ", "steaua", "rapid", "dinamo", "ucraina", "premier league",
+            "olimpic", "liga", "gol", "golul", "derby", "antrenor", "stadion",
+            "superliga", "turneu", "campionat", "formula 1", "f1", "steaua",
+            "dinamo", "premier league",
         ]),
         "fun" => has(&[
-            "film", "serial", "muzica", "concert", "festival", "spectacol", "teatru",
-            "vedeta", "showbiz", "cinema", "netflix", "disney", "premiile", "grammy",
-            "eurovision", "jocuri", "gaming", "playstation", "xbox", "nintendo",
-            "vacanta", "turism", "umor", "recensamant spectacle",
+            "film", "serial", "muzica", "album", "concert", "festival", "spectacol",
+            "teatru", "vedeta", "showbiz", "cinema", "netflix", "disney", "grammy",
+            "eurovision", "box office", "streaming", "jocuri", "gaming",
+            "playstation", "xbox", "nintendo", "umor",
         ]),
         _ => true,
     }
