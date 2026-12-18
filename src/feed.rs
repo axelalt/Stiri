@@ -539,3 +539,93 @@ mod extract_tests {
         assert!(!t.contains("Copyright"));
     }
 }
+
+pub fn translate_text(text: &str, target: &str) -> Result<(String, String), String> {
+    if text.trim().is_empty() {
+        return Err("text gol".to_string());
+    }
+    let client = http_client();
+    let resp = client
+        .get("https://translate.googleapis.com/translate_a/single")
+        .query(&[
+            ("client", "gtx"),
+            ("sl", "auto"),
+            ("tl", target),
+            ("dt", "t"),
+        ])
+        .query(&[("q", text)])
+        .send()
+        .map_err(|e| format!("cerere esuata: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| format!("raspunda invalida: {e}"))?;
+    let mut out = String::new();
+    if let Some(arr) = v.get(0).and_then(|x| x.as_array()) {
+        for seg in arr {
+            if let Some(t) = seg.get(0).and_then(|s| s.as_str()) {
+                out.push_str(t);
+            }
+        }
+    }
+    let detected = v
+        .get(2)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if out.trim().is_empty() {
+        return Err("traducere goala".to_string());
+    }
+    Ok((out, detected))
+}
+
+pub fn translate_long(text: &str, target: &str) -> Result<(String, String), String> {
+    let mut batches: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for para in text.split("\n\n") {
+        if !cur.is_empty() && cur.chars().count() + para.chars().count() + 2 > 3500 {
+            batches.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push_str("\n\n");
+        }
+        cur.push_str(para);
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    let mut detected = String::new();
+    let mut out = String::new();
+    for b in &batches {
+        let (t, lang) = translate_text(b, target)?;
+        if detected.is_empty() {
+            detected = lang;
+        }
+        if detected == target {
+            return Ok((text.to_string(), detected));
+        }
+        out.push_str(&t);
+        if !out.ends_with('\n') {
+            out.push_str("\n\n");
+        }
+    }
+    Ok((out, detected))
+}
+
+#[cfg(test)]
+mod trans_tests {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn translates_to_romanian() {
+        let (t, lang) = translate_text("The government approved a new law yesterday evening.", "ro").unwrap();
+        println!("lang={lang} text={t}");
+        assert_eq!(lang, "en");
+        assert!(t.to_lowercase().contains("guvernul"));
+        let long = (1..=8).map(|i| format!("Paragraph number {i} contains some meaningful English text about European politics and economy.")).collect::<Vec<_>>().join("\n\n");
+        let (tl, l2) = translate_long(&long, "ro").unwrap();
+        println!("long lang={l2} chars={}", tl.chars().count());
+        assert_eq!(l2, "en");
+        assert!(tl.to_lowercase().contains("paragraf"));
+    }
+}

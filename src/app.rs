@@ -10,6 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 type TextMsg = (String, Result<String, String>);
+type TransMsg = (String, String, Option<String>, Option<String>);
+type TextTransMsg = (String, Result<(String, String), String>, Option<String>);
 
 enum WorkerMsg {
     FetchDone(FetchResult),
@@ -73,6 +75,8 @@ struct Config {
     font_scale: f32,
     #[serde(default)]
     read_links: Vec<String>,
+    #[serde(default)]
+    auto_translate: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +111,18 @@ pub struct NewsApp {
     text_rx: Receiver<TextMsg>,
     article_texts: HashMap<String, String>,
     text_pending: HashSet<String>,
+    trans_tx: Sender<TransMsg>,
+    trans_rx: Receiver<TransMsg>,
+    translations: HashMap<String, (String, String)>,
+    langs: HashMap<String, String>,
+    text_trans_tx: Sender<TextTransMsg>,
+    text_trans_rx: Receiver<TextTransMsg>,
+    text_translations: HashMap<String, String>,
+    text_trans_failed: HashSet<String>,
+    trans_busy: bool,
+    text_trans_busy: bool,
+    auto_translate: bool,
+    show_original: bool,
 }
 
 fn config_dir() -> Option<std::path::PathBuf> {
@@ -160,6 +176,9 @@ impl NewsApp {
         let closing = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel::<WorkerMsg>();
         let (text_tx, text_rx) = channel::<TextMsg>();
+        let (trans_tx, trans_rx) = channel::<TransMsg>();
+        let (text_trans_tx, text_trans_rx) = channel::<TextTransMsg>();
+        let auto_translate = saved_cfg.as_ref().map(|c| c.auto_translate).unwrap_or(false);
 
         spawn_worker(
             cc.egui_ctx.clone(),
@@ -200,6 +219,18 @@ impl NewsApp {
             text_rx,
             article_texts: HashMap::new(),
             text_pending: HashSet::new(),
+            trans_tx,
+            trans_rx,
+            translations: HashMap::new(),
+            langs: HashMap::new(),
+            text_trans_tx,
+            text_trans_rx,
+            text_translations: HashMap::new(),
+            text_trans_failed: HashSet::new(),
+            trans_busy: false,
+            text_trans_busy: false,
+            auto_translate,
+            show_original: false,
         }
     }
 
@@ -214,6 +245,7 @@ impl NewsApp {
             dark_mode: self.theme.dark,
             font_scale: self.font_scale,
             read_links: self.read.iter().cloned().collect(),
+            auto_translate: self.auto_translate,
         }
     }
 
@@ -230,6 +262,7 @@ impl NewsApp {
     }
 
     fn open_detail(&mut self, ctx: &egui::Context, article: Article) {
+        self.show_original = false;
         if !article.link.is_empty() {
             self.read.insert(article.link.clone());
             self.persist_config();
@@ -285,6 +318,14 @@ impl NewsApp {
                 } else {
                     a.title.to_lowercase().contains(&query)
                         || a.summary.to_lowercase().contains(&query)
+                        || self
+                            .translations
+                            .get(&a.link)
+                            .map(|(t, s)| {
+                                t.to_lowercase().contains(&query)
+                                    || s.to_lowercase().contains(&query)
+                            })
+                            .unwrap_or(false)
                 }
             })
             .collect()
@@ -328,6 +369,128 @@ impl eframe::App for NewsApp {
             self.text_pending.remove(&link);
             if let Ok(text) = res {
                 self.article_texts.insert(link, text);
+            }
+        }
+
+        while let Ok((link, detected, title_t, summary_t)) = self.trans_rx.try_recv() {
+            self.trans_busy = false;
+            if detected.is_empty() {
+                continue;
+            }
+            self.langs.insert(link.clone(), detected);
+            if let (Some(t), Some(s)) = (title_t, summary_t) {
+                self.translations.insert(link, (t, s));
+            }
+        }
+
+        while let Ok((link, res, title_t)) = self.text_trans_rx.try_recv() {
+            self.text_trans_busy = false;
+            match res {
+                Ok((text, lang)) => {
+                    if lang == "ro" {
+                        self.langs.insert(link.clone(), "ro".to_string());
+                    } else if !text.is_empty() {
+                        self.text_translations.insert(link.clone(), text);
+                        if let Some(t) = title_t {
+                            self.translations
+                                .entry(link.clone())
+                                .or_insert_with(|| (t, String::new()));
+                        }
+                    }
+                }
+                Err(_) => {
+                    self.text_trans_failed.insert(link);
+                }
+            }
+        }
+
+        if self.auto_translate && !self.trans_busy {
+            let ro_names: HashSet<String> = {
+                let guard = self.sources.lock().unwrap();
+                guard
+                    .iter()
+                    .filter(|s| {
+                        matches!(
+                            s.id.as_str(),
+                            "mediafax" | "digi24" | "g4media" | "hotnews"
+                        )
+                    })
+                    .map(|s| s.name.clone())
+                    .collect()
+            };
+            let candidate = self
+                .articles
+                .iter()
+                .take(300)
+                .filter(|a| !a.link.is_empty() && !ro_names.contains(&a.source))
+                .filter(|a| !self.translations.contains_key(&a.link))
+                .filter(|a| {
+                    match self.langs.get(&a.link) {
+                        Some(l) => l != "ro" && l != "err",
+                        None => true,
+                    }
+                })
+                .take(40)
+                .next()
+                .cloned();
+            if let Some(a) = candidate {
+                self.trans_busy = true;
+                let link = a.link.clone();
+                let title = a.title.clone();
+                let summary = a.summary.clone();
+                let tx = self.trans_tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let mut detected = String::new();
+                    let mut title_t = None;
+                    let mut summary_t = None;
+                    match crate::feed::translate_text(&title, "ro") {
+                        Ok((t, lang)) => {
+                            detected = lang.clone();
+                            title_t = Some(t);
+                        }
+                        Err(_) => {}
+                    }
+                    if title_t.is_some() && !summary.is_empty() {
+                        if let Ok((s, _)) = crate::feed::translate_text(&summary, "ro") {
+                            summary_t = Some(s);
+                        }
+                    }
+                    let _ = tx.send((link, detected, title_t, summary_t));
+                    ctx.request_repaint();
+                });
+            }
+        }
+
+        if self.auto_translate && !self.text_trans_busy {
+            if let Some(a) = self.detail.clone() {
+                if !a.link.is_empty()
+                    && self.article_texts.contains_key(&a.link)
+                    && !self.text_translations.contains_key(&a.link)
+                    && !self.text_trans_failed.contains(&a.link)
+                {
+                    let lang_ok = match self.langs.get(&a.link) {
+                        Some(l) => l != "ro" && l != "err",
+                        None => true,
+                    };
+                    if lang_ok {
+                        self.text_trans_busy = true;
+                        let link = a.link.clone();
+                        let text = self.article_texts[&a.link].clone();
+                        let tx = self.text_trans_tx.clone();
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = crate::feed::translate_long(&text, "ro");
+                            let title_t = res
+                                .as_ref()
+                                .ok()
+                                .and_then(|_| crate::feed::translate_text(&a.title, "ro").ok())
+                                .map(|(t, _)| t);
+                            let _ = tx.send((link, res, title_t));
+                            ctx.request_repaint();
+                        });
+                    }
+                }
             }
         }
 
@@ -450,6 +613,26 @@ impl NewsApp {
                         .clicked()
                     {
                         self.mark_all_read();
+                    }
+
+                    ui.add_space(2.0);
+                    let mut tr = self.auto_translate;
+                    if ui
+                        .checkbox(
+                            &mut tr,
+                            RichText::new("Traducere în română").size(12.5),
+                        )
+                        .on_hover_text("Titlurile, rezumatele și articolele din limbi străine se traduc automat (Google Translate, gratuit)")
+                        .changed()
+                    {
+                        self.auto_translate = tr;
+                        if !tr {
+                            self.translations.clear();
+                            self.text_translations.clear();
+                            self.langs.clear();
+                            self.text_trans_failed.clear();
+                        }
+                        self.persist_config();
                     }
 
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -579,7 +762,23 @@ impl NewsApp {
                         last_day = day;
                     }
                     let is_read = !article.link.is_empty() && self.read.contains(&article.link);
-                    if article_card(ui, article, &theme, is_read) {
+                    let (title_disp, summary_disp, translated) =
+                        match self.translations.get(&article.link) {
+                            Some((t, s)) if !t.is_empty() => {
+                                let s = if s.is_empty() {
+                                    article.summary.clone()
+                                } else {
+                                    s.clone()
+                                };
+                                (t.clone(), s, true)
+                            }
+                            _ => (
+                                article.title.clone(),
+                                article.summary.clone(),
+                                false,
+                            ),
+                        };
+                    if article_card(ui, article, &title_disp, &summary_disp, &theme, is_read, translated) {
                         clicked = Some(article.clone());
                     }
                 }
@@ -601,8 +800,14 @@ impl NewsApp {
                     return;
                 }
                 ui.add_space(10.0);
+                let title_disp = self
+                    .translations
+                    .get(&a.link)
+                    .filter(|(t, _)| !t.is_empty())
+                    .map(|(t, _)| t.clone())
+                    .unwrap_or_else(|| a.title.clone());
                 ui.add(
-                    egui::Label::new(RichText::new(&a.title).size(21.0).strong().color(theme.text))
+                    egui::Label::new(RichText::new(&title_disp).size(21.0).strong().color(theme.text))
                         .wrap(),
                 );
                 ui.add_space(4.0);
@@ -612,14 +817,60 @@ impl NewsApp {
                     if !ago.is_empty() {
                         ui.label(RichText::new(format!("• {ago}")).size(13.0).color(theme.muted));
                     }
+                    if self.translations.contains_key(&a.link) {
+                        ui.label(RichText::new("• tradus automat").size(12.0).color(theme.muted));
+                    }
                 });
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(8.0);
 
-                let full_text = self.article_texts.get(&a.link);
-                match full_text {
+                let orig = self.article_texts.get(&a.link).cloned();
+                let trans = self.text_translations.get(&a.link).cloned();
+                let fetch_failed = self.text_trans_failed.contains(&a.link);
+
+                if let (Some(_), Some(_)) = (&orig, &trans) {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(if self.show_original {
+                                "Arată traducerea"
+                            } else {
+                                "Arată originalul"
+                            })
+                            .size(12.0)),
+                        )
+                        .clicked()
+                    {
+                        self.show_original = !self.show_original;
+                    }
+                    ui.add_space(6.0);
+                }
+
+                let body: Option<String> = if self.show_original {
+                    orig.clone()
+                } else {
+                    trans.clone().or_else(|| orig.clone())
+                };
+
+                match body {
                     Some(text) => {
+                        let translating = self.auto_translate
+                            && trans.is_none()
+                            && !self.show_original
+                            && !fetch_failed
+                            && !a.link.is_empty()
+                            && match self.langs.get(&a.link) {
+                                Some(l) => l != "ro" && l != "err",
+                                None => true,
+                            };
+                        if translating {
+                            ui.label(
+                                RichText::new("Traducerea se încarcă… poți citi originalul până atunci.")
+                                    .size(12.5)
+                                    .color(theme.muted),
+                            );
+                            ui.add_space(4.0);
+                        }
                         for para in text.split("\n\n") {
                             let para = para.trim();
                             if para.is_empty() {
@@ -634,23 +885,7 @@ impl NewsApp {
                             ui.add_space(8.0);
                         }
                     }
-                    None if self.text_pending.contains(&a.link) => {
-                        ui.label(
-                            RichText::new("Se încarcă textul complet al articolului…")
-                                .size(15.0)
-                                .color(theme.muted),
-                        );
-                        ui.add_space(8.0);
-                        if !a.summary.is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&a.summary).size(15.0).color(theme.muted),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    }
-                    None => {
+                    None if fetch_failed || a.link.is_empty() => {
                         if a.summary.is_empty() {
                             ui.label(
                                 RichText::new(
@@ -673,6 +908,22 @@ impl NewsApp {
                                 )
                                 .size(13.0)
                                 .color(theme.muted),
+                            );
+                        }
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("Se încarcă textul complet al articolului…")
+                                .size(15.0)
+                                .color(theme.muted),
+                        );
+                        ui.add_space(8.0);
+                        if !a.summary.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&a.summary).size(15.0).color(theme.muted),
+                                )
+                                .wrap(),
                             );
                         }
                     }
@@ -752,7 +1003,15 @@ fn day_label(published: Option<DateTime<Utc>>) -> String {
     }
 }
 
-fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool) -> bool {
+fn article_card(
+    ui: &mut egui::Ui,
+    article: &Article,
+    title_disp: &str,
+    summary_disp: &str,
+    theme: &Theme,
+    read: bool,
+    translated: bool,
+) -> bool {
     let title_color = if read { theme.muted } else { theme.text };
     let frame = egui::Frame::NONE
         .fill(theme.card)
@@ -774,7 +1033,7 @@ fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool)
                     }
                     ui.add(
                         egui::Label::new(
-                            RichText::new(&article.title).size(16.5).strong().color(title_color),
+                            RichText::new(title_disp).size(16.5).strong().color(title_color),
                         )
                         .wrap(),
                     );
@@ -786,10 +1045,13 @@ fn article_card(ui: &mut egui::Ui, article: &Article, theme: &Theme, read: bool)
                     if !ago.is_empty() {
                         ui.label(RichText::new(format!("• {ago}")).size(12.0).color(theme.muted));
                     }
+                    if translated {
+                        ui.label(RichText::new("• tradus automat").size(11.0).color(theme.muted));
+                    }
                 });
-                if !article.summary.is_empty() {
+                if !summary_disp.is_empty() {
                     ui.add_space(2.0);
-                    let mut preview = article.summary.to_string();
+                    let mut preview = summary_disp.to_string();
                     if preview.chars().count() > 320 {
                         let cut: String = preview.chars().take(320).collect();
                         preview = format!("{cut}…");
