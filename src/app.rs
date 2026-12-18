@@ -730,16 +730,71 @@ impl NewsApp {
                     ui.separator();
                     ui.add_space(6.0);
 
+                    egui::TopBottomPanel::bottom("nav_footer")
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)))
+                        .show_inside(ui, |ui| {
+                            ui.separator();
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let dot = if self.status_ok { self.theme.ok } else { self.theme.warn };
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                                ui.painter().circle_filled(r.center(), 4.0, dot);
+                                ui.label(RichText::new(&self.status).size(11.0).color(self.theme.muted));
+                            });
+                            if let Some(err) = &self.last_trans_error {
+                                ui.label(
+                                    RichText::new(format!("Traducere: {err}"))
+                                        .size(11.0)
+                                        .color(self.theme.warn),
+                                );
+                            }
+                            let updated = match self.last_update {
+                                Some(t) => format!("Actualizat: {}", t.format("%H:%M, %d.%m")),
+                                None => "Niciun update încă".to_string(),
+                            };
+                            ui.label(RichText::new(updated).size(11.0).color(self.theme.muted));
+                            ui.label(
+                                RichText::new(concat!(
+                                    "auto-refresh la fiecare oră · v",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .size(11.0)
+                                .color(self.theme.muted),
+                            );
+                            let refresh_label =
+                                if self.loading { "Se actualizează…" } else { "⟳ Actualizează acum" };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(refresh_label).color(Color32::WHITE).strong(),
+                                    )
+                                    .fill(self.theme.accent)
+                                    .min_size(egui::vec2(ui.available_width(), 32.0)),
+                                )
+                                .clicked()
+                            {
+                                self.request_refresh();
+                            }
+                        });
+
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show_inside(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink(false)
+                                .show(ui, |ui| {
                     let all_selected = self.selected.is_none();
-                    if self.source_row(ui, "Toate sursele", all_selected, self.articles.len(), None) {
-                        self.selected = None;
-                    }
+                    ui.horizontal(|ui| {
+                        if self.source_row(ui, "Toate sursele", all_selected, self.articles.len(), None) {
+                            self.selected = None;
+                        }
+                    });
                     ui.add_space(4.0);
 
                     let sources = self.sources.lock().unwrap().clone();
                     for src in &sources {
                         let count = self.counts.get(&src.name).copied().unwrap_or(0);
-                        let is_sel = self.selected.as_deref() == Some(src.id.as_str());
+                        let is_sel = self.selected.as_deref() == Some(src.name.as_str());
 
                         ui.horizontal(|ui| {
                             let mut checked = src.enabled;
@@ -809,56 +864,9 @@ impl NewsApp {
                     {
                         self.mark_all_read();
                     }
-
-
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        let refresh_label = if self.loading { "Se actualizează…" } else { "⟳ Actualizează acum" };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(refresh_label).color(Color32::WHITE).strong(),
-                                )
-                                .fill(self.theme.accent)
-                                .min_size(egui::vec2(ui.available_width(), 32.0)),
-                            )
-                            .clicked()
-                        {
-                            self.request_refresh();
-                        }
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("auto-refresh la fiecare oră").size(11.0).color(self.theme.muted));
-                        let updated = match self.last_update {
-                            Some(t) => format!("Actualizat: {}", t.format("%H:%M, %d.%m")),
-                            None => "Niciun update încă".to_string(),
-                        };
-                        ui.label(RichText::new(updated).size(11.0).color(self.theme.muted));
-                        ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .size(11.0)
-                                .color(self.theme.muted),
-                        );
-                        ui.horizontal(|ui| {
-                            let dot = if self.status_ok { self.theme.ok } else { self.theme.warn };
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.0, dot);
-                            ui.label(RichText::new(&self.status).size(11.0).color(self.theme.muted));
+                            });
                         });
-                        if let Some(err) = &self.last_trans_error {
-                            ui.label(
-                                RichText::new(format!("Traducere: {err}"))
-                                    .size(11.0)
-                                    .color(self.theme.warn),
-                            );
-                        }
-                        ui.label(
-                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                                .size(10.0)
-                                .color(self.theme.muted),
-                        );
-                    });
+
                 });
             });
     }
@@ -938,6 +946,7 @@ impl NewsApp {
         });
         ui.add_space(8.0);
 
+        ui.horizontal(|ui| {
         egui::ScrollArea::horizontal()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -968,6 +977,7 @@ impl NewsApp {
                     }
                 }
             });
+        });
         ui.add_space(8.0);
 
         let items = self.visible_articles();
@@ -1224,24 +1234,19 @@ impl NewsApp {
         } else {
             text.color(theme.text)
         };
-        let btn = ui.add(
+        let count_w = 34.0;
+        let row_w = (ui.available_width() - count_w).max(90.0);
+        let btn = ui.add_sized(
+            [row_w, 26.0],
             egui::Button::new(text)
+                .truncate()
                 .fill(if selected {
                     theme.accent.gamma_multiply(0.15)
                 } else {
                     Color32::TRANSPARENT
-                })
-                .min_size(egui::vec2(ui.available_width().min(140.0), 26.0)),
+                }),
         );
-        if ui.is_rect_visible(btn.rect) {
-            ui.painter().text(
-                btn.rect.right_center() - egui::vec2(8.0, 0.0),
-                egui::Align2::RIGHT_CENTER,
-                count.to_string(),
-                egui::FontId::proportional(12.0),
-                theme.muted,
-            );
-        }
+        ui.label(RichText::new(count.to_string()).size(12.0).color(theme.muted));
         btn.clicked()
     }
 }
