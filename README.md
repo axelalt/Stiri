@@ -31,11 +31,31 @@ RSS publice, verificate și **fără paywall**, cu **actualizare automată la fi
 
 ## Build
 
+Scriptul detectează automat toolchain-ul: folosește **musl** (binar static, portabil)
+dacă există, altfel cade pe target-ul standard **gnu** — funcționează pe Fedora, Arch,
+Debian, Ubuntu etc.
+
 ```bash
-cargo build --release --target x86_64-unknown-linux-musl   # binar static
-cargo test --release                                        # teste parser (rețea: -- --ignored)
-./make-appimage.sh                                          # pachet AppImage
+./make-appimage.sh                 # build + pachetare (necesită cargo)
+APPIMAGETOOL=./bin/appimagetool ./make-appimage.sh   # dacă appimagetool nu e în PATH
 ```
+
+Variabile utile: `TARGET=x86_64-unknown-linux-gnu` forțează target-ul,
+`RUNTIME_FILE=/cale/runtime-x86_64` evită descărcarea runtime-ului de către appimagetool.
+
+### Fedora (pass cu pas)
+
+```bash
+. "$HOME/.cargo/env"                     # după instalarea rustup, în sesiunea curentă
+sudo dnf install -y gcc curl git
+mkdir -p bin && curl -sL -o bin/appimagetool \
+  https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+chmod +x bin/appimagetool
+APPIMAGETOOL=./bin/appimagetool ./make-appimage.sh
+```
+
+(opțional, pentru binar static: `sudo dnf install -y musl-libc-devel musl-gcc` apoi
+`rustup target add x86_64-unknown-linux-musl`)
 
 ## Aplicatie
 
