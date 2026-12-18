@@ -1,9 +1,28 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")"
+export APPIMAGE_EXTRACT_AND_RUN=1
 
-TARGET=${TARGET:-x86_64-unknown-linux-musl}
-CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --target "$TARGET"
+if ! command -v cargo >/dev/null 2>&1; then
+  if [ -f "$HOME/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+  else
+    echo "cargo nu a fost gasit. Ruleaza: . \"\$HOME/.cargo/env\" sau instaleaza Rust de pe https://rustup.rs" >&2
+    exit 1
+  fi
+fi
+
+TARGET=${TARGET:-}
+if [ -z "$TARGET" ]; then
+  if command -v musl-gcc >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-musl; then
+    TARGET=x86_64-unknown-linux-musl
+    export CC_x86_64_unknown_linux_musl=musl-gcc
+  else
+    TARGET=x86_64-unknown-linux-gnu
+  fi
+fi
+echo "Build target: $TARGET"
+cargo build --release --target "$TARGET"
 
 rm -rf AppDir
 mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
@@ -11,8 +30,7 @@ cp "target/$TARGET/release/newsreader" AppDir/usr/bin/
 cp assets/icon.png AppDir/newsreader.png
 cp assets/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/newsreader.png
 ln -sf newsreader.png AppDir/.DirIcon
-cp AppDir/newsreader.desktop AppDir/usr/share/applications/ 2>/dev/null || {
-  cat > AppDir/newsreader.desktop <<'EOF'
+cat > AppDir/newsreader.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Știri
@@ -25,8 +43,7 @@ Categories=Network;News;Utility;
 Keywords=news;stiri;rss;mediafax;dw;
 StartupWMClass=newsreader
 EOF
-  cp AppDir/newsreader.desktop AppDir/usr/share/applications/
-}
+cp AppDir/newsreader.desktop AppDir/usr/share/applications/
 cat > AppDir/AppRun <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
@@ -36,8 +53,10 @@ chmod +x AppDir/AppRun AppDir/usr/bin/newsreader
 
 VERSION=$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)
 APPIMAGETOOL=${APPIMAGETOOL:-appimagetool}
+RUNTIME_ARGS=""
+[ -n "$RUNTIME_FILE" ] && RUNTIME_ARGS="--runtime-file $RUNTIME_FILE"
 if command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
-  "$APPIMAGETOOL" --comp zstd AppDir "Stiri-${VERSION}-x86_64.AppImage"
+  "$APPIMAGETOOL" --comp zstd $RUNTIME_ARGS AppDir "Stiri-${VERSION}-x86_64.AppImage"
 else
   echo "appimagetool nu este instalat: https://github.com/AppImage/appimagetool" >&2
   exit 1
