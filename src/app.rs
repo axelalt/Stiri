@@ -835,6 +835,11 @@ impl NewsApp {
                             None => "Niciun update încă".to_string(),
                         };
                         ui.label(RichText::new(updated).size(11.0).color(self.theme.muted));
+                        ui.label(
+                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .size(11.0)
+                                .color(self.theme.muted),
+                        );
                         ui.horizontal(|ui| {
                             let dot = if self.status_ok { self.theme.ok } else { self.theme.warn };
                             let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
