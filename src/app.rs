@@ -223,7 +223,7 @@ impl Theme {
         }
     }
 
-    fn sidebar_bg(&self, choice: SummaryBackground) -> Color32 {
+    fn surface_bg(&self, choice: SummaryBackground) -> Color32 {
         match choice {
             SummaryBackground::Default => self.card,
             _ => self.summary_bg(choice),
@@ -419,7 +419,7 @@ impl NewsApp {
 
         let theme_ok = theme;
         configure_fonts(&cc.egui_ctx, font);
-        configure_style(&cc.egui_ctx, &theme_ok);
+        configure_style(&cc.egui_ctx, &theme_ok, summary_background);
         cc.egui_ctx.set_zoom_factor(font_scale);
 
         let sources = Arc::new(Mutex::new(sources));
@@ -537,7 +537,7 @@ impl NewsApp {
 
     fn set_theme(&mut self, ctx: &egui::Context, dark: bool) {
         self.theme = if dark { Theme::dark() } else { Theme::light() };
-        configure_style(ctx, &self.theme);
+        configure_style(ctx, &self.theme, self.summary_background);
         self.persist_config();
     }
 
@@ -547,8 +547,9 @@ impl NewsApp {
         self.persist_config();
     }
 
-    fn set_summary_background(&mut self, background: SummaryBackground) {
+    fn set_summary_background(&mut self, ctx: &egui::Context, background: SummaryBackground) {
         self.summary_background = background;
+        configure_style(ctx, &self.theme, background);
         self.persist_config();
     }
 
@@ -886,11 +887,11 @@ impl NewsApp {
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
-        let sidebar_bg = self.theme.sidebar_bg(self.summary_background);
+        let surface_bg = self.theme.surface_bg(self.summary_background);
         egui::SidePanel::left("nav")
             .exact_width(236.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(sidebar_bg).inner_margin(egui::Margin::symmetric(12, 14)))
+            .frame(egui::Frame::NONE.fill(surface_bg).inner_margin(egui::Margin::symmetric(12, 14)))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
@@ -1079,7 +1080,7 @@ impl NewsApp {
                     }
                 });
             if background != self.summary_background {
-                self.set_summary_background(background);
+                self.set_summary_background(ui.ctx(), background);
             }
 
             ui.label(RichText::new("Font").size(12.0).strong().color(theme.muted));
@@ -1187,7 +1188,11 @@ impl NewsApp {
                         .size(13.0)
                         .strong()
                         .color(if sel { Color32::WHITE } else { theme.text });
-                    let fill = if sel { theme.accent } else { theme.card };
+                    let fill = if sel {
+                        theme.accent
+                    } else {
+                        theme.surface_bg(self.summary_background)
+                    };
                     if ui
                         .add(
                             egui::Button::new(rt)
@@ -1545,7 +1550,7 @@ fn article_card(
         theme.text
     };
     let frame = egui::Frame::NONE
-        .fill(theme.card)
+        .fill(theme.surface_bg(options.summary_background))
         .corner_radius(egui::CornerRadius::same(10))
         .stroke(egui::Stroke::new(1.0_f32, theme.border))
         .inner_margin(egui::Margin::symmetric(14, 10))
@@ -1734,24 +1739,26 @@ fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
     ctx.set_fonts(fonts);
 }
 
-fn configure_style(ctx: &egui::Context, theme: &Theme) {
+fn configure_style(ctx: &egui::Context, theme: &Theme, choice: SummaryBackground) {
+    let surface = theme.surface_bg(choice);
+    let custom_background = choice != SummaryBackground::Default;
     let mut vis = if theme.dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
     };
-    vis.panel_fill = theme.card;
-    vis.window_fill = theme.card;
-    vis.extreme_bg_color = theme.faint;
-    vis.faint_bg_color = theme.faint;
+    vis.panel_fill = surface;
+    vis.window_fill = surface;
+    vis.extreme_bg_color = if custom_background { surface } else { theme.faint };
+    vis.faint_bg_color = if custom_background { surface } else { theme.faint };
     vis.override_text_color = Some(theme.text);
     vis.selection.bg_fill = theme.accent.gamma_multiply(0.25);
     vis.selection.stroke = egui::Stroke::new(1.0_f32, theme.accent);
-    vis.widgets.noninteractive.bg_fill = theme.card;
+    vis.widgets.noninteractive.bg_fill = surface;
     vis.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, theme.text);
-    vis.widgets.inactive.bg_fill = theme.faint;
+    vis.widgets.inactive.bg_fill = if custom_background { surface } else { theme.faint };
     vis.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, theme.text);
-    vis.widgets.hovered.bg_fill = theme.card_hover;
+    vis.widgets.hovered.bg_fill = if custom_background { surface } else { theme.card_hover };
     vis.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, theme.accent);
     vis.widgets.active.bg_fill = theme.accent.gamma_multiply(0.25);
     vis.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, theme.accent);
@@ -1832,13 +1839,13 @@ mod tests {
         );
         assert_eq!(light.summary_bg(SummaryBackground::Gray), light.faint);
         assert_eq!(light.page_bg(SummaryBackground::Default), light.bg);
-        assert_eq!(light.sidebar_bg(SummaryBackground::Default), light.card);
+        assert_eq!(light.surface_bg(SummaryBackground::Default), light.card);
         assert_eq!(
             light.page_bg(SummaryBackground::Green),
             light.summary_bg(SummaryBackground::Green)
         );
         assert_eq!(
-            light.sidebar_bg(SummaryBackground::Green),
+            light.surface_bg(SummaryBackground::Green),
             light.summary_bg(SummaryBackground::Green)
         );
         assert_ne!(
@@ -1852,6 +1859,74 @@ mod tests {
         let config: Config =
             serde_json::from_str(r#"{"sources":[],"font":"comic_neue"}"#).unwrap();
         assert_eq!(config.font, FontChoice::ComicRelief);
+    }
+
+    fn collect_fills(shape: &egui::Shape, fills: &mut Vec<Color32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_fills(shape, fills);
+                }
+            }
+            egui::Shape::Rect(rect) => fills.push(rect.fill),
+            egui::Shape::Path(path) => fills.push(path.fill),
+            egui::Shape::Circle(circle) => fills.push(circle.fill),
+            egui::Shape::Ellipse(ellipse) => fills.push(ellipse.fill),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn green_card_has_no_white_background() {
+        let ctx = egui::Context::default();
+        let theme = Theme::light();
+        configure_style(&ctx, &theme, SummaryBackground::Green);
+        let article = Article {
+            title: "Titlu".to_string(),
+            link: String::new(),
+            summary: "Rezumat".to_string(),
+            source: "Sursă".to_string(),
+            published: None,
+        };
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = article_card(
+                    ui,
+                    &article,
+                    "Titlu",
+                    "Rezumat",
+                    &theme,
+                    ArticleCardOptions {
+                        summary_background: SummaryBackground::Green,
+                        read: false,
+                        translated: false,
+                    },
+                );
+            });
+        });
+        let expected = theme.summary_bg(SummaryBackground::Green);
+        let mut fills = Vec::new();
+        for shape in &output.shapes {
+            collect_fills(&shape.shape, &mut fills);
+        }
+        assert!(!fills.contains(&Color32::WHITE));
+        assert!(fills.contains(&expected));
+    }
+
+    #[test]
+    fn custom_background_applies_to_style_surfaces() {
+        let ctx = egui::Context::default();
+        let theme = Theme::light();
+        let expected = theme.summary_bg(SummaryBackground::Green);
+        configure_style(&ctx, &theme, SummaryBackground::Green);
+        let style = ctx.style();
+        assert_eq!(style.visuals.panel_fill, expected);
+        assert_eq!(style.visuals.window_fill, expected);
+        assert_eq!(style.visuals.extreme_bg_color, expected);
+        assert_eq!(style.visuals.faint_bg_color, expected);
+        assert_eq!(style.visuals.widgets.noninteractive.bg_fill, expected);
+        assert_eq!(style.visuals.widgets.inactive.bg_fill, expected);
+        assert_eq!(style.visuals.widgets.hovered.bg_fill, expected);
     }
 
     #[test]
