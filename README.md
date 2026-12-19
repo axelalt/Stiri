@@ -49,7 +49,7 @@ Variabile utile: `TARGET=x86_64-unknown-linux-gnu` forțează target-ul,
 Manifestul se află în `flatpak/ro.stiri.NewsReader.json`. Instalează extensia Rust corespunzătoare versiunii runtime:
 
 ```bash
-flatpak install --user flathub org.freedesktop.Sdk.Extension.rust-stable//24.08
+flatpak install --user flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
 ```
 
 Dintr-o copie curată a repository-ului:
@@ -59,7 +59,7 @@ flatpak-builder --user --install --force-clean --state-dir=/tmp/stiri-flatpak-st
 flatpak run ro.stiri.NewsReader
 ```
 
-Build-ul necesită `flatpak-builder`, SDK/runtime `org.freedesktop.Sdk` și `org.freedesktop.Platform` 24.08, precum și acces la rețea pentru dependințele Rust.
+Build-ul necesită `flatpak-builder`, SDK/runtime `org.freedesktop.Sdk` și `org.freedesktop.Platform` 26.08, precum și acces la rețea pentru dependințele Rust.
 
 ### Fedora (pass cu pas)
 
