@@ -27,7 +27,7 @@ RSS publice, verificate și **fără paywall**, cu **actualizare automată la fi
 - Filtrare pe sursă, căutare în titluri și descrieri
 - Fiecare știre se deschide în browser la click (card complet)
 - Cache local: la repornire arată ultimele știri instant
-- Personalizare rezumat: culori de fundal și fonturi (Comic Neue, Roboto, Merriweather, Roboto Mono)
+- Personalizare rezumat: culori de fundal și fonturi (Comic Relief, compatibil cu diacriticele românești, Roboto, Merriweather, Roboto Mono)
 - Config în `~/.config/newsreader/config.json`
 
 ## Build

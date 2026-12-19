@@ -247,7 +247,8 @@ impl SummaryBackground {
 enum FontChoice {
     #[default]
     Default,
-    ComicNeue,
+    #[serde(alias = "comic_neue")]
+    ComicRelief,
     Roboto,
     Merriweather,
     RobotoMono,
@@ -256,7 +257,7 @@ enum FontChoice {
 impl FontChoice {
     const ALL: [Self; 5] = [
         Self::Default,
-        Self::ComicNeue,
+        Self::ComicRelief,
         Self::Roboto,
         Self::Merriweather,
         Self::RobotoMono,
@@ -265,7 +266,7 @@ impl FontChoice {
     fn label(self) -> &'static str {
         match self {
             Self::Default => "Implicit",
-            Self::ComicNeue => "Comic Neue",
+            Self::ComicRelief => "Comic Relief",
             Self::Roboto => "Roboto",
             Self::Merriweather => "Merriweather",
             Self::RobotoMono => "Roboto Mono",
@@ -1640,9 +1641,9 @@ fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
     let mut fonts = egui::FontDefinitions::default();
     let files: &[(&str, &'static [u8])] = match choice {
         FontChoice::Default => &[],
-        FontChoice::ComicNeue => &[(
-            "comic-neue",
-            include_bytes!("../assets/fonts/comic-neue.ttf"),
+        FontChoice::ComicRelief => &[(
+            "comic-relief",
+            include_bytes!("../assets/fonts/comic-relief.ttf"),
         )],
         FontChoice::Roboto => &[
             (
@@ -1805,6 +1806,13 @@ mod tests {
             light.summary_bg(SummaryBackground::Blue),
             dark.summary_bg(SummaryBackground::Blue)
         );
+    }
+
+    #[test]
+    fn comic_neue_config_migrates_to_comic_relief() {
+        let config: Config =
+            serde_json::from_str(r#"{"sources":[],"font":"comic_neue"}"#).unwrap();
+        assert_eq!(config.font, FontChoice::ComicRelief);
     }
 
     #[test]
