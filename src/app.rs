@@ -187,6 +187,82 @@ impl Theme {
             warn: Color32::from_rgb(0xFB, 0xBF, 0x24),
         }
     }
+
+    fn summary_bg(&self, choice: SummaryBackground) -> Color32 {
+        match choice {
+            SummaryBackground::Default => Color32::TRANSPARENT,
+            SummaryBackground::Gray => self.faint,
+            SummaryBackground::Blue => {
+                if self.dark {
+                    Color32::from_rgb(0x17, 0x2A, 0x45)
+                } else {
+                    Color32::from_rgb(0xE8, 0xF1, 0xFF)
+                }
+            }
+            SummaryBackground::Green => {
+                if self.dark {
+                    Color32::from_rgb(0x17, 0x35, 0x2A)
+                } else {
+                    Color32::from_rgb(0xE9, 0xF7, 0xEF)
+                }
+            }
+            SummaryBackground::Purple => {
+                if self.dark {
+                    Color32::from_rgb(0x2B, 0x22, 0x45)
+                } else {
+                    Color32::from_rgb(0xF2, 0xED, 0xFF)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SummaryBackground {
+    #[default]
+    Default,
+    Gray,
+    Blue,
+    Green,
+    Purple,
+}
+
+impl SummaryBackground {
+    const ALL: [Self; 5] = [Self::Default, Self::Gray, Self::Blue, Self::Green, Self::Purple];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Implicit",
+            Self::Gray => "Gri",
+            Self::Blue => "Albastru",
+            Self::Green => "Verde",
+            Self::Purple => "Mov",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FontChoice {
+    #[default]
+    Default,
+    Roboto,
+    Merriweather,
+    RobotoMono,
+}
+
+impl FontChoice {
+    const ALL: [Self; 4] = [Self::Default, Self::Roboto, Self::Merriweather, Self::RobotoMono];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Implicit",
+            Self::Roboto => "Roboto",
+            Self::Merriweather => "Merriweather",
+            Self::RobotoMono => "Roboto Mono",
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -196,6 +272,10 @@ struct Config {
     dark_mode: bool,
     #[serde(default)]
     font_scale: f32,
+    #[serde(default)]
+    summary_background: SummaryBackground,
+    #[serde(default)]
+    font: FontChoice,
     #[serde(default)]
     read_links: Vec<String>,
     #[serde(default)]
@@ -234,6 +314,8 @@ pub struct NewsApp {
     cache_path: Option<std::path::PathBuf>,
     theme: Theme,
     font_scale: f32,
+    summary_background: SummaryBackground,
+    font: FontChoice,
     detail: Option<Article>,
     read: HashSet<String>,
     text_tx: Sender<TextMsg>,
@@ -298,6 +380,11 @@ impl NewsApp {
             .map(|c| c.font_scale)
             .filter(|s| *s >= 0.7 && *s <= 1.8)
             .unwrap_or(1.0);
+        let summary_background = saved_cfg
+            .as_ref()
+            .map(|c| c.summary_background)
+            .unwrap_or_default();
+        let font = saved_cfg.as_ref().map(|c| c.font).unwrap_or_default();
         let sidebar_open = saved_cfg.as_ref().map(|c| c.sidebar_open).unwrap_or(true);
         let read: HashSet<String> = saved_cfg
             .as_ref()
@@ -305,6 +392,7 @@ impl NewsApp {
             .unwrap_or_default();
 
         let theme_ok = theme;
+        configure_fonts(&cc.egui_ctx, font);
         configure_style(&cc.egui_ctx, &theme_ok);
         cc.egui_ctx.set_pixels_per_point(font_scale);
 
@@ -361,6 +449,8 @@ impl NewsApp {
             cache_path,
             theme: theme_ok,
             font_scale,
+            summary_background,
+            font,
             detail: None,
             read,
             text_tx,
@@ -399,6 +489,8 @@ impl NewsApp {
             sources: Vec::new(),
             dark_mode: self.theme.dark,
             font_scale: self.font_scale,
+            summary_background: self.summary_background,
+            font: self.font,
             read_links: self.read.iter().cloned().collect(),
             auto_translate: self.auto_translate,
             sidebar_open: self.sidebar_open,
@@ -426,6 +518,17 @@ impl NewsApp {
     fn set_font_scale(&mut self, ctx: &egui::Context, scale: f32) {
         self.font_scale = scale.clamp(0.8, 1.6);
         ctx.set_pixels_per_point(self.font_scale);
+        self.persist_config();
+    }
+
+    fn set_summary_background(&mut self, background: SummaryBackground) {
+        self.summary_background = background;
+        self.persist_config();
+    }
+
+    fn set_font(&mut self, ctx: &egui::Context, font: FontChoice) {
+        self.font = font;
+        configure_fonts(ctx, font);
         self.persist_config();
     }
 
@@ -1005,6 +1108,33 @@ impl NewsApp {
                 }
             });
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Fundal rezumat").size(12.0).strong().color(theme.muted));
+            let mut background = self.summary_background;
+            egui::ComboBox::from_id_salt("summary-background")
+                .selected_text(background.label())
+                .show_ui(ui, |ui| {
+                    for choice in SummaryBackground::ALL {
+                        ui.selectable_value(&mut background, choice, choice.label());
+                    }
+                });
+            if background != self.summary_background {
+                self.set_summary_background(background);
+            }
+
+            ui.label(RichText::new("Font").size(12.0).strong().color(theme.muted));
+            let mut font = self.font;
+            egui::ComboBox::from_id_salt("app-font")
+                .selected_text(font.label())
+                .show_ui(ui, |ui| {
+                    for choice in FontChoice::ALL {
+                        ui.selectable_value(&mut font, choice, choice.label());
+                    }
+                });
+            if font != self.font {
+                self.set_font(ui.ctx(), font);
+            }
+        });
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {
@@ -1093,7 +1223,12 @@ impl NewsApp {
                                 false,
                             ),
                         };
-                    if article_card(ui, article, &title_disp, &summary_disp, &theme, is_read, translated) {
+                    let options = ArticleCardOptions {
+                        summary_background: self.summary_background,
+                        read: is_read,
+                        translated,
+                    };
+                    if article_card(ui, article, &title_disp, &summary_disp, &theme, options) {
                         clicked = Some(article.clone());
                     }
                 }
@@ -1228,11 +1363,13 @@ impl NewsApp {
                                 .color(theme.muted),
                             );
                         } else {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&a.summary).size(16.0).color(theme.text),
-                                )
-                                .wrap(),
+                            summary_block(
+                                ui,
+                                &theme,
+                                self.summary_background,
+                                &a.summary,
+                                16.0,
+                                theme.text,
                             );
                             ui.add_space(6.0);
                             ui.label(
@@ -1252,11 +1389,18 @@ impl NewsApp {
                         );
                         ui.add_space(8.0);
                         if !a.summary.is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&a.summary).size(15.0).color(theme.muted),
-                                )
-                                .wrap(),
+                            let color = if self.summary_background == SummaryBackground::Default {
+                                theme.muted
+                            } else {
+                                theme.text
+                            };
+                            summary_block(
+                                ui,
+                                &theme,
+                                self.summary_background,
+                                &a.summary,
+                                15.0,
+                                color,
                             );
                         }
                     }
@@ -1331,16 +1475,42 @@ fn day_label(published: Option<DateTime<Utc>>) -> String {
     }
 }
 
+fn summary_block(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    background: SummaryBackground,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
+    egui::Frame::NONE
+        .fill(theme.summary_bg(background))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
+        });
+}
+
+struct ArticleCardOptions {
+    summary_background: SummaryBackground,
+    read: bool,
+    translated: bool,
+}
+
 fn article_card(
     ui: &mut egui::Ui,
     article: &Article,
     title_disp: &str,
     summary_disp: &str,
     theme: &Theme,
-    read: bool,
-    translated: bool,
+    options: ArticleCardOptions,
 ) -> bool {
-    let title_color = if read { theme.muted } else { theme.text };
+    let title_color = if options.read {
+        theme.muted
+    } else {
+        theme.text
+    };
     let frame = egui::Frame::NONE
         .fill(theme.card)
         .corner_radius(egui::CornerRadius::same(10))
@@ -1353,7 +1523,7 @@ fn article_card(
             ui.set_width(ui.available_width());
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    if !read {
+                    if !options.read {
                         let (_r, _resp) =
                             ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                         ui.painter().circle_filled(_r.center(), 3.0, theme.accent);
@@ -1373,7 +1543,7 @@ fn article_card(
                     if !ago.is_empty() {
                         ui.label(RichText::new(format!("• {ago}")).size(12.0).color(theme.muted));
                     }
-                    if translated {
+                    if options.translated {
                         ui.label(RichText::new("• tradus automat").size(11.0).color(theme.muted));
                     }
                 });
@@ -1384,8 +1554,18 @@ fn article_card(
                         let cut: String = preview.chars().take(320).collect();
                         preview = format!("{cut}…");
                     }
-                    ui.add(
-                        egui::Label::new(RichText::new(preview).size(13.5).color(theme.muted)),
+                    let color = if options.summary_background == SummaryBackground::Default {
+                        theme.muted
+                    } else {
+                        theme.text
+                    };
+                    summary_block(
+                        ui,
+                        theme,
+                        options.summary_background,
+                        &preview,
+                        13.5,
+                        color,
                     );
                 }
             });
@@ -1441,6 +1621,61 @@ fn count_by_source(articles: &[Article]) -> HashMap<String, usize> {
         *map.entry(a.source.clone()).or_insert(0) += 1;
     }
     map
+}
+
+fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
+    let mut fonts = egui::FontDefinitions::default();
+    let files: &[(&str, &'static [u8], &'static [u8])] = match choice {
+        FontChoice::Default => &[],
+        FontChoice::Roboto => &[(
+            "roboto",
+            include_bytes!("../assets/fonts/roboto-latin.ttf"),
+            include_bytes!("../assets/fonts/roboto-latin-ext.ttf"),
+        )],
+        FontChoice::Merriweather => &[(
+            "merriweather",
+            include_bytes!("../assets/fonts/merriweather-latin.ttf"),
+            include_bytes!("../assets/fonts/merriweather-latin-ext.ttf"),
+        )],
+        FontChoice::RobotoMono => &[(
+            "roboto-mono",
+            include_bytes!("../assets/fonts/roboto-mono-latin.ttf"),
+            include_bytes!("../assets/fonts/roboto-mono-latin-ext.ttf"),
+        )],
+    };
+
+    for &(name, latin, latin_ext) in files {
+        fonts.font_data.insert(
+            format!("{name}-latin"),
+            Arc::new(egui::FontData::from_static(latin)),
+        );
+        fonts.font_data.insert(
+            format!("{name}-latin-ext"),
+            Arc::new(egui::FontData::from_static(latin_ext)),
+        );
+    }
+
+    let proportional = fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .expect("proportional font family");
+    for &(name, _, _) in files {
+        proportional.insert(0, format!("{name}-latin-ext"));
+        proportional.insert(0, format!("{name}-latin"));
+    }
+
+    if choice == FontChoice::RobotoMono {
+        let monospace = fonts
+            .families
+            .get_mut(&egui::FontFamily::Monospace)
+            .expect("monospace font family");
+        for &(name, _, _) in files {
+            monospace.insert(0, format!("{name}-latin-ext"));
+            monospace.insert(0, format!("{name}-latin"));
+        }
+    }
+
+    ctx.set_fonts(fonts);
 }
 
 fn configure_style(ctx: &egui::Context, theme: &Theme) {
@@ -1518,4 +1753,39 @@ fn spawn_worker(
             drop(guard);
         })
         .unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_uses_default_appearance() {
+        let config: Config = serde_json::from_str(r#"{"sources":[]}"#).unwrap();
+        assert_eq!(config.summary_background, SummaryBackground::Default);
+        assert_eq!(config.font, FontChoice::Default);
+    }
+
+    #[test]
+    fn summary_background_has_light_and_dark_variants() {
+        let light = Theme::light();
+        let dark = Theme::dark();
+        assert_eq!(
+            light.summary_bg(SummaryBackground::Default),
+            Color32::TRANSPARENT
+        );
+        assert_eq!(light.summary_bg(SummaryBackground::Gray), light.faint);
+        assert_ne!(
+            light.summary_bg(SummaryBackground::Blue),
+            dark.summary_bg(SummaryBackground::Blue)
+        );
+    }
+
+    #[test]
+    fn custom_font_choices_load() {
+        for choice in FontChoice::ALL {
+            let ctx = egui::Context::default();
+            configure_fonts(&ctx, choice);
+        }
+    }
 }
