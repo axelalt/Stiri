@@ -215,6 +215,20 @@ impl Theme {
             }
         }
     }
+
+    fn page_bg(&self, choice: SummaryBackground) -> Color32 {
+        match choice {
+            SummaryBackground::Default => self.bg,
+            _ => self.summary_bg(choice),
+        }
+    }
+
+    fn sidebar_bg(&self, choice: SummaryBackground) -> Color32 {
+        match choice {
+            SummaryBackground::Default => self.card,
+            _ => self.summary_bg(choice),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -872,10 +886,11 @@ impl NewsApp {
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let sidebar_bg = self.theme.sidebar_bg(self.summary_background);
         egui::SidePanel::left("nav")
             .exact_width(236.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(self.theme.card).inner_margin(egui::Margin::symmetric(12, 14)))
+            .frame(egui::Frame::NONE.fill(sidebar_bg).inner_margin(egui::Margin::symmetric(12, 14)))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
@@ -1037,8 +1052,9 @@ impl NewsApp {
     }
 
     fn render_main(&mut self, ctx: &egui::Context) {
+        let page_bg = self.theme.page_bg(self.summary_background);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(self.theme.bg).inner_margin(egui::Margin::same(16)))
+            .frame(egui::Frame::NONE.fill(page_bg).inner_margin(egui::Margin::same(16)))
             .show(ctx, |ui| {
                 if self.detail.is_some() {
                     self.render_detail(ui);
@@ -1053,7 +1069,7 @@ impl NewsApp {
     fn appearance_controls(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Fundal rezumat").size(12.0).strong().color(theme.muted));
+            ui.label(RichText::new("Fundal pagină").size(12.0).strong().color(theme.muted));
             let mut background = self.summary_background;
             egui::ComboBox::from_id_salt("summary-background")
                 .selected_text(background.label())
@@ -1815,6 +1831,16 @@ mod tests {
             Color32::TRANSPARENT
         );
         assert_eq!(light.summary_bg(SummaryBackground::Gray), light.faint);
+        assert_eq!(light.page_bg(SummaryBackground::Default), light.bg);
+        assert_eq!(light.sidebar_bg(SummaryBackground::Default), light.card);
+        assert_eq!(
+            light.page_bg(SummaryBackground::Green),
+            light.summary_bg(SummaryBackground::Green)
+        );
+        assert_eq!(
+            light.sidebar_bg(SummaryBackground::Green),
+            light.summary_bg(SummaryBackground::Green)
+        );
         assert_ne!(
             light.summary_bg(SummaryBackground::Blue),
             dark.summary_bg(SummaryBackground::Blue)
