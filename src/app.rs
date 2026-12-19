@@ -247,17 +247,25 @@ impl SummaryBackground {
 enum FontChoice {
     #[default]
     Default,
+    ComicNeue,
     Roboto,
     Merriweather,
     RobotoMono,
 }
 
 impl FontChoice {
-    const ALL: [Self; 4] = [Self::Default, Self::Roboto, Self::Merriweather, Self::RobotoMono];
+    const ALL: [Self; 5] = [
+        Self::Default,
+        Self::ComicNeue,
+        Self::Roboto,
+        Self::Merriweather,
+        Self::RobotoMono,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Default => "Implicit",
+            Self::ComicNeue => "Comic Neue",
             Self::Roboto => "Roboto",
             Self::Merriweather => "Merriweather",
             Self::RobotoMono => "Roboto Mono",
@@ -1038,6 +1046,37 @@ impl NewsApp {
             });
     }
 
+    fn appearance_controls(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Fundal rezumat").size(12.0).strong().color(theme.muted));
+            let mut background = self.summary_background;
+            egui::ComboBox::from_id_salt("summary-background")
+                .selected_text(background.label())
+                .show_ui(ui, |ui| {
+                    for choice in SummaryBackground::ALL {
+                        ui.selectable_value(&mut background, choice, choice.label());
+                    }
+                });
+            if background != self.summary_background {
+                self.set_summary_background(background);
+            }
+
+            ui.label(RichText::new("Font").size(12.0).strong().color(theme.muted));
+            let mut font = self.font;
+            egui::ComboBox::from_id_salt("app-font")
+                .selected_text(font.label())
+                .show_ui(ui, |ui| {
+                    for choice in FontChoice::ALL {
+                        ui.selectable_value(&mut font, choice, choice.label());
+                    }
+                });
+            if font != self.font {
+                self.set_font(ui.ctx(), font);
+            }
+        });
+    }
+
     fn render_list(&mut self, ui: &mut egui::Ui) -> Option<Article> {
         let theme = self.theme;
         ui.horizontal(|ui| {
@@ -1108,33 +1147,7 @@ impl NewsApp {
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Fundal rezumat").size(12.0).strong().color(theme.muted));
-            let mut background = self.summary_background;
-            egui::ComboBox::from_id_salt("summary-background")
-                .selected_text(background.label())
-                .show_ui(ui, |ui| {
-                    for choice in SummaryBackground::ALL {
-                        ui.selectable_value(&mut background, choice, choice.label());
-                    }
-                });
-            if background != self.summary_background {
-                self.set_summary_background(background);
-            }
-
-            ui.label(RichText::new("Font").size(12.0).strong().color(theme.muted));
-            let mut font = self.font;
-            egui::ComboBox::from_id_salt("app-font")
-                .selected_text(font.label())
-                .show_ui(ui, |ui| {
-                    for choice in FontChoice::ALL {
-                        ui.selectable_value(&mut font, choice, choice.label());
-                    }
-                });
-            if font != self.font {
-                self.set_font(ui.ctx(), font);
-            }
-        });
+        self.appearance_controls(ui);
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {
@@ -1250,6 +1263,8 @@ impl NewsApp {
                     return;
                 }
                 ui.add_space(10.0);
+                self.appearance_controls(ui);
+                ui.add_space(8.0);
                 let title_disp = self
                     .translations
                     .get(&a.link)
@@ -1274,6 +1289,26 @@ impl NewsApp {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(8.0);
+
+                let summary_disp = self
+                    .translations
+                    .get(&a.link)
+                    .map(|(_, summary)| summary.clone())
+                    .filter(|summary| !summary.is_empty())
+                    .unwrap_or_else(|| a.summary.clone());
+                if !summary_disp.is_empty() {
+                    ui.label(RichText::new("Rezumat").size(13.0).strong().color(theme.muted));
+                    ui.add_space(4.0);
+                    summary_block(
+                        ui,
+                        &theme,
+                        self.summary_background,
+                        &summary_disp,
+                        16.0,
+                        theme.text,
+                    );
+                    ui.add_space(12.0);
+                }
 
                 let orig = self.article_texts.get(&a.link).cloned();
                 let trans = self.text_translations.get(&a.link).cloned();
@@ -1363,14 +1398,6 @@ impl NewsApp {
                                 .color(theme.muted),
                             );
                         } else {
-                            summary_block(
-                                ui,
-                                &theme,
-                                self.summary_background,
-                                &a.summary,
-                                16.0,
-                                theme.text,
-                            );
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(
@@ -1388,21 +1415,6 @@ impl NewsApp {
                                 .color(theme.muted),
                         );
                         ui.add_space(8.0);
-                        if !a.summary.is_empty() {
-                            let color = if self.summary_background == SummaryBackground::Default {
-                                theme.muted
-                            } else {
-                                theme.text
-                            };
-                            summary_block(
-                                ui,
-                                &theme,
-                                self.summary_background,
-                                &a.summary,
-                                15.0,
-                                color,
-                            );
-                        }
                     }
                 }
 
@@ -1488,6 +1500,7 @@ fn summary_block(
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
         });
 }
@@ -1625,33 +1638,48 @@ fn count_by_source(articles: &[Article]) -> HashMap<String, usize> {
 
 fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
     let mut fonts = egui::FontDefinitions::default();
-    let files: &[(&str, &'static [u8], &'static [u8])] = match choice {
+    let files: &[(&str, &'static [u8])] = match choice {
         FontChoice::Default => &[],
-        FontChoice::Roboto => &[(
-            "roboto",
-            include_bytes!("../assets/fonts/roboto-latin.ttf"),
-            include_bytes!("../assets/fonts/roboto-latin-ext.ttf"),
+        FontChoice::ComicNeue => &[(
+            "comic-neue",
+            include_bytes!("../assets/fonts/comic-neue.ttf"),
         )],
-        FontChoice::Merriweather => &[(
-            "merriweather",
-            include_bytes!("../assets/fonts/merriweather-latin.ttf"),
-            include_bytes!("../assets/fonts/merriweather-latin-ext.ttf"),
-        )],
-        FontChoice::RobotoMono => &[(
-            "roboto-mono",
-            include_bytes!("../assets/fonts/roboto-mono-latin.ttf"),
-            include_bytes!("../assets/fonts/roboto-mono-latin-ext.ttf"),
-        )],
+        FontChoice::Roboto => &[
+            (
+                "roboto-latin",
+                include_bytes!("../assets/fonts/roboto-latin.ttf"),
+            ),
+            (
+                "roboto-latin-ext",
+                include_bytes!("../assets/fonts/roboto-latin-ext.ttf"),
+            ),
+        ],
+        FontChoice::Merriweather => &[
+            (
+                "merriweather-latin",
+                include_bytes!("../assets/fonts/merriweather-latin.ttf"),
+            ),
+            (
+                "merriweather-latin-ext",
+                include_bytes!("../assets/fonts/merriweather-latin-ext.ttf"),
+            ),
+        ],
+        FontChoice::RobotoMono => &[
+            (
+                "roboto-mono-latin",
+                include_bytes!("../assets/fonts/roboto-mono-latin.ttf"),
+            ),
+            (
+                "roboto-mono-latin-ext",
+                include_bytes!("../assets/fonts/roboto-mono-latin-ext.ttf"),
+            ),
+        ],
     };
 
-    for &(name, latin, latin_ext) in files {
+    for &(name, data) in files {
         fonts.font_data.insert(
-            format!("{name}-latin"),
-            Arc::new(egui::FontData::from_static(latin)),
-        );
-        fonts.font_data.insert(
-            format!("{name}-latin-ext"),
-            Arc::new(egui::FontData::from_static(latin_ext)),
+            name.to_owned(),
+            Arc::new(egui::FontData::from_static(data)),
         );
     }
 
@@ -1659,9 +1687,8 @@ fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
         .families
         .get_mut(&egui::FontFamily::Proportional)
         .expect("proportional font family");
-    for &(name, _, _) in files {
-        proportional.insert(0, format!("{name}-latin-ext"));
-        proportional.insert(0, format!("{name}-latin"));
+    for &(name, _) in files.iter().rev() {
+        proportional.insert(0, name.to_owned());
     }
 
     if choice == FontChoice::RobotoMono {
@@ -1669,9 +1696,8 @@ fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
             .families
             .get_mut(&egui::FontFamily::Monospace)
             .expect("monospace font family");
-        for &(name, _, _) in files {
-            monospace.insert(0, format!("{name}-latin-ext"));
-            monospace.insert(0, format!("{name}-latin"));
+        for &(name, _) in files.iter().rev() {
+            monospace.insert(0, name.to_owned());
         }
     }
 
