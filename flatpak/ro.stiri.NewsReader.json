@@ -15,12 +15,15 @@
   "build-options": {
     "env": {
       "CARGO_HOME": "/flatpak/build/cargo"
-    }
+    },
+    "build-args": [
+      "--share=network"
+    ]
   },
   "modules": [
     {
       "name": "newsreader",
-      "build-system": "simple",
+      "buildsystem": "simple",
       "build-commands": [
         "cargo build --release --locked",
         "install -Dm755 target/release/newsreader /app/bin/newsreader",
@@ -31,9 +34,6 @@
         "install -Dm644 LICENSE /app/share/licenses/ro.stiri.NewsReader/LICENSE",
         "mkdir -p /app/share/licenses/ro.stiri.NewsReader/fonts",
         "install -m644 assets/fonts/*LICENSE.txt /app/share/licenses/ro.stiri.NewsReader/fonts/"
-      ],
-      "build-args": [
-        "--share=network"
       ],
       "sources": [
         {

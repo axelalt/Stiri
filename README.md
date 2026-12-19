@@ -49,7 +49,7 @@ Variabile utile: `TARGET=x86_64-unknown-linux-gnu` forțează target-ul,
 Manifestul se află în `flatpak/ro.stiri.NewsReader.json`. Dintr-o copie curată a repository-ului:
 
 ```bash
-flatpak-builder --user --install --force-clean /tmp/stiri-flatpak-build flatpak/ro.stiri.NewsReader.json
+flatpak-builder --user --install --force-clean --state-dir=/tmp/stiri-flatpak-state /tmp/stiri-flatpak-build flatpak/ro.stiri.NewsReader.json
 flatpak run ro.stiri.NewsReader
 ```
 
