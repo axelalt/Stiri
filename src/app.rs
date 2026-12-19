@@ -213,6 +213,41 @@ impl Theme {
                     Color32::from_rgb(0xF2, 0xED, 0xFF)
                 }
             }
+            SummaryBackground::PastelPink => {
+                if self.dark {
+                    Color32::from_rgb(0x4A, 0x29, 0x35)
+                } else {
+                    Color32::from_rgb(0xFC, 0xE4, 0xEC)
+                }
+            }
+            SummaryBackground::PastelBlue => {
+                if self.dark {
+                    Color32::from_rgb(0x23, 0x3B, 0x53)
+                } else {
+                    Color32::from_rgb(0xE3, 0xF2, 0xFD)
+                }
+            }
+            SummaryBackground::PastelGreen => {
+                if self.dark {
+                    Color32::from_rgb(0x23, 0x3D, 0x2C)
+                } else {
+                    Color32::from_rgb(0xE8, 0xF5, 0xE9)
+                }
+            }
+            SummaryBackground::PastelPurple => {
+                if self.dark {
+                    Color32::from_rgb(0x38, 0x2D, 0x4A)
+                } else {
+                    Color32::from_rgb(0xF3, 0xE5, 0xF5)
+                }
+            }
+            SummaryBackground::Butter => {
+                if self.dark {
+                    Color32::from_rgb(0x4A, 0x40, 0x1F)
+                } else {
+                    Color32::from_rgb(0xFF, 0xF9, 0xC4)
+                }
+            }
         }
     }
 
@@ -240,10 +275,26 @@ enum SummaryBackground {
     Blue,
     Green,
     Purple,
+    PastelPink,
+    PastelBlue,
+    PastelGreen,
+    PastelPurple,
+    Butter,
 }
 
 impl SummaryBackground {
-    const ALL: [Self; 5] = [Self::Default, Self::Gray, Self::Blue, Self::Green, Self::Purple];
+    const ALL: [Self; 10] = [
+        Self::Default,
+        Self::Gray,
+        Self::Blue,
+        Self::Green,
+        Self::Purple,
+        Self::PastelPink,
+        Self::PastelBlue,
+        Self::PastelGreen,
+        Self::PastelPurple,
+        Self::Butter,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -252,6 +303,11 @@ impl SummaryBackground {
             Self::Blue => "Albastru",
             Self::Green => "Verde",
             Self::Purple => "Mov",
+            Self::PastelPink => "Roz pastel",
+            Self::PastelBlue => "Albastru pastel",
+            Self::PastelGreen => "Verde pastel",
+            Self::PastelPurple => "Mov pastel",
+            Self::Butter => "Unt",
         }
     }
 }
@@ -1840,18 +1896,16 @@ mod tests {
         assert_eq!(light.summary_bg(SummaryBackground::Gray), light.faint);
         assert_eq!(light.page_bg(SummaryBackground::Default), light.bg);
         assert_eq!(light.surface_bg(SummaryBackground::Default), light.card);
-        assert_eq!(
-            light.page_bg(SummaryBackground::Green),
-            light.summary_bg(SummaryBackground::Green)
-        );
-        assert_eq!(
-            light.surface_bg(SummaryBackground::Green),
-            light.summary_bg(SummaryBackground::Green)
-        );
-        assert_ne!(
-            light.summary_bg(SummaryBackground::Blue),
-            dark.summary_bg(SummaryBackground::Blue)
-        );
+        for choice in SummaryBackground::ALL {
+            if choice == SummaryBackground::Default {
+                continue;
+            }
+            assert_ne!(light.summary_bg(choice), Color32::TRANSPARENT);
+            assert_ne!(dark.summary_bg(choice), Color32::TRANSPARENT);
+            assert_eq!(light.page_bg(choice), light.summary_bg(choice));
+            assert_eq!(light.surface_bg(choice), light.summary_bg(choice));
+            assert_ne!(light.summary_bg(choice), dark.summary_bg(choice));
+        }
     }
 
     #[test]
@@ -1877,10 +1931,7 @@ mod tests {
     }
 
     #[test]
-    fn green_card_has_no_white_background() {
-        let ctx = egui::Context::default();
-        let theme = Theme::light();
-        configure_style(&ctx, &theme, SummaryBackground::Green);
+    fn custom_cards_have_no_white_background() {
         let article = Article {
             title: "Titlu".to_string(),
             link: String::new(),
@@ -1888,45 +1939,60 @@ mod tests {
             source: "Sursă".to_string(),
             published: None,
         };
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let _ = article_card(
-                    ui,
-                    &article,
-                    "Titlu",
-                    "Rezumat",
-                    &theme,
-                    ArticleCardOptions {
-                        summary_background: SummaryBackground::Green,
-                        read: false,
-                        translated: false,
-                    },
-                );
-            });
-        });
-        let expected = theme.summary_bg(SummaryBackground::Green);
-        let mut fills = Vec::new();
-        for shape in &output.shapes {
-            collect_fills(&shape.shape, &mut fills);
+        for theme in [Theme::light(), Theme::dark()] {
+            for choice in SummaryBackground::ALL {
+                if choice == SummaryBackground::Default {
+                    continue;
+                }
+                let ctx = egui::Context::default();
+                configure_style(&ctx, &theme, choice);
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = article_card(
+                            ui,
+                            &article,
+                            "Titlu",
+                            "Rezumat",
+                            &theme,
+                            ArticleCardOptions {
+                                summary_background: choice,
+                                read: false,
+                                translated: false,
+                            },
+                        );
+                    });
+                });
+                let expected = theme.summary_bg(choice);
+                let mut fills = Vec::new();
+                for shape in &output.shapes {
+                    collect_fills(&shape.shape, &mut fills);
+                }
+                assert!(!fills.contains(&Color32::WHITE), "fundal alb pentru {choice:?}");
+                assert!(fills.contains(&expected), "culoare lipsă pentru {choice:?}");
+            }
         }
-        assert!(!fills.contains(&Color32::WHITE));
-        assert!(fills.contains(&expected));
     }
 
     #[test]
     fn custom_background_applies_to_style_surfaces() {
-        let ctx = egui::Context::default();
-        let theme = Theme::light();
-        let expected = theme.summary_bg(SummaryBackground::Green);
-        configure_style(&ctx, &theme, SummaryBackground::Green);
-        let style = ctx.style();
-        assert_eq!(style.visuals.panel_fill, expected);
-        assert_eq!(style.visuals.window_fill, expected);
-        assert_eq!(style.visuals.extreme_bg_color, expected);
-        assert_eq!(style.visuals.faint_bg_color, expected);
-        assert_eq!(style.visuals.widgets.noninteractive.bg_fill, expected);
-        assert_eq!(style.visuals.widgets.inactive.bg_fill, expected);
-        assert_eq!(style.visuals.widgets.hovered.bg_fill, expected);
+        for theme in [Theme::light(), Theme::dark()] {
+            for choice in SummaryBackground::ALL {
+                if choice == SummaryBackground::Default {
+                    continue;
+                }
+                let ctx = egui::Context::default();
+                configure_style(&ctx, &theme, choice);
+                let expected = theme.summary_bg(choice);
+                let style = ctx.style();
+                assert_eq!(style.visuals.panel_fill, expected);
+                assert_eq!(style.visuals.window_fill, expected);
+                assert_eq!(style.visuals.extreme_bg_color, expected);
+                assert_eq!(style.visuals.faint_bg_color, expected);
+                assert_eq!(style.visuals.widgets.noninteractive.bg_fill, expected);
+                assert_eq!(style.visuals.widgets.inactive.bg_fill, expected);
+                assert_eq!(style.visuals.widgets.hovered.bg_fill, expected);
+            }
+        }
     }
 
     #[test]
