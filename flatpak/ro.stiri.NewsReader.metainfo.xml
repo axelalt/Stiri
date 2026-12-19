@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ro.stiri.NewsReader</id>
+  <name>Știri</name>
+  <summary>Cititor de știri RSS</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Aplicație desktop pentru agregarea știrilor din surse RSS publice, fără paywall.</p>
+    <p>Include actualizare automată, căutare, filtrare pe surse și personalizarea interfeței.</p>
+  </description>
+  <url type="homepage">https://github.com/axelalt/Stiri</url>
+  <launchable type="desktop-id">ro.stiri.NewsReader.desktop</launchable>
+  <provides>
+    <binary>newsreader</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+  </categories>
+</component>
