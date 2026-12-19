@@ -46,7 +46,13 @@ Variabile utile: `TARGET=x86_64-unknown-linux-gnu` forțează target-ul,
 
 ### Flatpak
 
-Manifestul se află în `flatpak/ro.stiri.NewsReader.json`. Dintr-o copie curată a repository-ului:
+Manifestul se află în `flatpak/ro.stiri.NewsReader.json`. Instalează extensia Rust corespunzătoare versiunii runtime:
+
+```bash
+flatpak install --user flathub org.freedesktop.Sdk.Extension.rust-stable//24.08
+```
+
+Dintr-o copie curată a repository-ului:
 
 ```bash
 flatpak-builder --user --install --force-clean --state-dir=/tmp/stiri-flatpak-state /tmp/stiri-flatpak-build flatpak/ro.stiri.NewsReader.json
