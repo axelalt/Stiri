@@ -247,6 +247,7 @@ impl SummaryBackground {
 enum FontChoice {
     #[default]
     Default,
+    Inter,
     #[serde(alias = "comic_neue")]
     ComicRelief,
     Roboto,
@@ -255,8 +256,9 @@ enum FontChoice {
 }
 
 impl FontChoice {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Default,
+        Self::Inter,
         Self::ComicRelief,
         Self::Roboto,
         Self::Merriweather,
@@ -266,6 +268,7 @@ impl FontChoice {
     fn label(self) -> &'static str {
         match self {
             Self::Default => "Implicit",
+            Self::Inter => "Inter",
             Self::ComicRelief => "Comic Relief",
             Self::Roboto => "Roboto",
             Self::Merriweather => "Merriweather",
@@ -403,7 +406,7 @@ impl NewsApp {
         let theme_ok = theme;
         configure_fonts(&cc.egui_ctx, font);
         configure_style(&cc.egui_ctx, &theme_ok);
-        cc.egui_ctx.set_pixels_per_point(font_scale);
+        cc.egui_ctx.set_zoom_factor(font_scale);
 
         let sources = Arc::new(Mutex::new(sources));
         let refresh = Arc::new((Mutex::new(false), Condvar::new()));
@@ -526,7 +529,7 @@ impl NewsApp {
 
     fn set_font_scale(&mut self, ctx: &egui::Context, scale: f32) {
         self.font_scale = scale.clamp(0.8, 1.6);
-        ctx.set_pixels_per_point(self.font_scale);
+        ctx.set_zoom_factor(self.font_scale);
         self.persist_config();
     }
 
@@ -1641,6 +1644,16 @@ fn configure_fonts(ctx: &egui::Context, choice: FontChoice) {
     let mut fonts = egui::FontDefinitions::default();
     let files: &[(&str, &'static [u8])] = match choice {
         FontChoice::Default => &[],
+        FontChoice::Inter => &[
+            (
+                "inter-latin",
+                include_bytes!("../assets/fonts/inter-latin.ttf"),
+            ),
+            (
+                "inter-latin-ext",
+                include_bytes!("../assets/fonts/inter-latin-ext.ttf"),
+            ),
+        ],
         FontChoice::ComicRelief => &[(
             "comic-relief",
             include_bytes!("../assets/fonts/comic-relief.ttf"),
