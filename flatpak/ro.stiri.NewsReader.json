@@ -1,0 +1,46 @@
+{
+  "app-id": "ro.stiri.NewsReader",
+  "runtime": "org.freedesktop.Platform",
+  "runtime-version": "24.08",
+  "sdk": "org.freedesktop.Sdk",
+  "command": "newsreader",
+  "finish-args": [
+    "--share=ipc",
+    "--socket=wayland",
+    "--socket=x11",
+    "--device=dri",
+    "--share=network",
+    "--talk-name=org.freedesktop.portal.Desktop"
+  ],
+  "build-options": {
+    "env": {
+      "CARGO_HOME": "/flatpak/build/cargo"
+    }
+  },
+  "modules": [
+    {
+      "name": "newsreader",
+      "build-system": "simple",
+      "build-commands": [
+        "cargo build --release --locked",
+        "install -Dm755 target/release/newsreader /app/bin/newsreader",
+        "install -Dm644 flatpak/ro.stiri.NewsReader.desktop /app/share/applications/ro.stiri.NewsReader.desktop",
+        "install -Dm644 flatpak/ro.stiri.NewsReader.metainfo.xml /app/share/metainfo/ro.stiri.NewsReader.metainfo.xml",
+        "install -Dm644 assets/icon.png /app/share/icons/hicolor/256x256/apps/ro.stiri.NewsReader.png",
+        "install -Dm644 assets/icon-128.png /app/share/icons/hicolor/128x128/apps/ro.stiri.NewsReader.png",
+        "install -Dm644 LICENSE /app/share/licenses/ro.stiri.NewsReader/LICENSE",
+        "mkdir -p /app/share/licenses/ro.stiri.NewsReader/fonts",
+        "install -m644 assets/fonts/*LICENSE.txt /app/share/licenses/ro.stiri.NewsReader/fonts/"
+      ],
+      "build-args": [
+        "--share=network"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": ".."
+        }
+      ]
+    }
+  ]
+}

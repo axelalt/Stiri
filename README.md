@@ -1,6 +1,6 @@
 # Știri — cititor de știri pentru Linux
 
-Aplicație desktop în Rust (egui), împachetată ca **AppImage**. Agregă știri din surse
+Aplicație desktop în Rust (egui), împachetată ca **AppImage** și cu manifest **Flatpak**. Agregă știri din surse
 RSS publice, verificate și **fără paywall**, cu **actualizare automată la fiecare oră**
 și o interfață modernă, deschisă la culoare.
 
@@ -43,6 +43,17 @@ APPIMAGETOOL=./bin/appimagetool ./make-appimage.sh   # dacă appimagetool nu e �
 
 Variabile utile: `TARGET=x86_64-unknown-linux-gnu` forțează target-ul,
 `RUNTIME_FILE=/cale/runtime-x86_64` evită descărcarea runtime-ului de către appimagetool.
+
+### Flatpak
+
+Manifestul se află în `flatpak/ro.stiri.NewsReader.json`. Dintr-o copie curată a repository-ului:
+
+```bash
+flatpak-builder --user --install --force-clean /tmp/stiri-flatpak-build flatpak/ro.stiri.NewsReader.json
+flatpak run ro.stiri.NewsReader
+```
+
+Build-ul necesită `flatpak-builder`, SDK/runtime `org.freedesktop.Sdk` și `org.freedesktop.Platform` 24.08, precum și acces la rețea pentru dependințele Rust.
 
 ### Fedora (pass cu pas)
 

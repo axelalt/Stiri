@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Știri
+Comment=Cititor de știri RSS
+Exec=newsreader
+Icon=ro.stiri.NewsReader
+Terminal=false
+Categories=Network;
+Keywords=news;stiri;rss;feed;
+StartupWMClass=newsreader
